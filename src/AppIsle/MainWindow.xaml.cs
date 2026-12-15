@@ -1,0 +1,367 @@
+using AppIsle.Core;
+using CommunityToolkit.Mvvm.ComponentModel;
+using Microsoft.UI;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
+using System.Runtime.InteropServices.WindowsRuntime;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.System;
+using Windows.UI;
+using Windows.UI.Text;
+using static Microsoft.UI.Xaml.HorizontalAlignment;
+
+namespace AppIsle;
+
+internal partial class LibraryModel : ObservableObject
+{
+    [ObservableProperty] public partial string PageName { get; set; } = "我的应用";
+    public List<Entry> Apps { get; set; } = [];
+    public Preferences State { get; set; } = new();
+    public Entry? Selected { get; set; }
+}
+
+public sealed partial class MainWindow : Window
+{
+    readonly LibraryStore store = new(Path.Combine(App.DataPath, "library.db"));
+    readonly LibraryModel model = new();
+    Preferences State => model.State;
+    string CurrentPage => model.PageName;
+    string Query => Search.Text.Trim();
+    bool IsGroup => State.Groups.Contains(CurrentPage);
+    bool IsLibrary => IsGroup || CurrentPage == "我的应用";
+    string? Filter => IsGroup ? CurrentPage : null;
+    readonly List<string> history = ["我的应用"];
+    readonly Dictionary<string, WriteableBitmap> icons = [];
+    readonly DispatcherTimer noticeTimer = new() { Interval = TimeSpan.FromSeconds(4) };
+    int position, scanGeneration, resizeKey;
+    bool details = true, ready, readOnly, resizing;
+    bool Dark => Root.ActualTheme == ElementTheme.Dark;
+    static readonly (string Name, string Icon)[] Destinations =
+        [("我的应用", "\uECA5"), ("找软件", "\uE721"), ("安装管理", "\uE896"),
+         ("目录整理", "\uE8B7"), ("环境变量", "\uE943")];
+    static readonly string[] Tints = ["FFB53A","9063E9","EC6791","53BD72","5298EE","3AB8BD"];
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        ExtendsContentIntoTitleBar = true;
+        SetTitleBar(DragArea);
+        AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "AppIsle.ico"));
+        var work = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
+        var dpi = GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this)) / 96.0;
+        var width = Math.Min(work.Width - 32, (int)(1220 * dpi));
+        var height = Math.Min(work.Height - 32, (int)(864 * dpi));
+        AppWindow.MoveAndResize(new(work.X + (work.Width-width)/2,work.Y + (work.Height-height)/2,width,height));
+        if (AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter p)
+        {
+            p.PreferredMinimumWidth = (int)Math.Min(750 * dpi, width);
+            p.PreferredMinimumHeight = (int)Math.Min(520 * dpi, height);
+        }
+        try { model.State = store.Load(); }
+        catch (Exception ex) { readOnly = true; App.Log(ex); }
+        SetTheme();
+        noticeTimer.Tick += (_,_) => { Notice.IsOpen = false; noticeTimer.Stop(); };
+        Root.Loaded += async (_,_) =>
+        {
+            if (ready) return;
+            ready = true;
+            Render();
+            await Scan();
+            if (readOnly) Notify("无法读取本地设置。本次使用临时布局，不会覆盖原数据。", true);
+            if (App.Smoke) await SmokeTest();
+            else if (State.CheckUpdates) await CheckUpdates(false);
+        };
+        Root.SizeChanged += async (_,_) =>
+        {
+            if (!ready || resizing) return;
+            resizing = true;
+            await Task.Delay(120);
+            resizing = false;
+            if (resizeKey != WidthKey) Render();
+        };
+        Root.ActualThemeChanged += (_,_) => { if(ready) Render(); };
+        Search.TextChanged += (_,_) => { if (ready) RenderContent(true); };
+        BindKey(VirtualKey.K, VirtualKeyModifiers.Control, () => { Search.Focus(FocusState.Programmatic); Search.SelectAll(); });
+        BindKey(VirtualKey.F5, VirtualKeyModifiers.None, () => _ = Scan());
+        BindKey(VirtualKey.Escape, VirtualKeyModifiers.None, () => Search.Text = "");
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern uint GetDpiForWindow(IntPtr hwnd);
+
+    void BindKey(VirtualKey key, VirtualKeyModifiers modifiers, Action action)
+    {
+        var shortcut = new KeyboardAccelerator { Key = key, Modifiers = modifiers };
+        shortcut.Invoked += (_,args) => { args.Handled = true; action(); };
+        Root.KeyboardAccelerators.Add(shortcut);
+    }
+
+    int WidthKey => (int)Root.ActualWidth / 8;
+    void SetTheme() => Root.RequestedTheme = State.Theme switch
+    {
+        "深色" => ElementTheme.Dark, "浅色" => ElementTheme.Light, _ => ElementTheme.Default
+    };
+
+    static SolidColorBrush Ink(string hex, byte opacity = 255)
+    {
+        var rgb = Convert.ToInt32(hex, 16);
+        return new(Color.FromArgb(opacity, (byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb));
+    }
+    SolidColorBrush Blue => Ink(Dark ? "449CFF" : "006BE6");
+    SolidColorBrush Muted => Ink(Dark ? "B1B8C7" : "606774");
+    SolidColorBrush Surface => Ink(Dark ? "32343A" : "F3F5FA");
+    SolidColorBrush Line => Ink(Dark ? "FFFFFF" : "273954", 30);
+    static SolidColorBrush Clear => new(Colors.Transparent);
+    static SolidColorBrush White => new(Colors.White);
+
+    static StackPanel Row(params UIElement[] children)
+    {
+        var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 9, VerticalAlignment = VerticalAlignment.Center };
+        foreach (var child in children) panel.Children.Add(child);
+        return panel;
+    }
+
+    static Grid Pair(FrameworkElement label, FrameworkElement control)
+    {
+        var grid = new Grid { ColumnSpacing = 10 };
+        grid.ColumnDefinitions.Add(new());
+        grid.ColumnDefinitions.Add(new(){Width = GridLength.Auto});
+        Grid.SetColumn(control, 1);
+        grid.Children.Add(label); grid.Children.Add(control);
+        return grid;
+    }
+
+    static TextBlock Text(string value, double size = 15, bool strong = false, Brush? ink = null)
+    {
+        var t = new TextBlock { Text = value, FontSize = size, TextWrapping = TextWrapping.Wrap,
+            VerticalAlignment = VerticalAlignment.Center, FontWeight = new FontWeight((ushort)(strong ? 600 : 400)) };
+        if (ink != null) t.Foreground = ink;
+        return t;
+    }
+
+    static FontIcon Glyph(string value, double size = 18, Brush? ink = null)
+    {
+        var icon = new FontIcon { Glyph = value, FontSize = size, FontFamily = new FontFamily("Segoe Fluent Icons") };
+        if (ink != null) icon.Foreground = ink;
+        return icon;
+    }
+
+    Button ButtonOf(object content, Action click, string label = "", bool primary = false, bool flat = false)
+    {
+        var button = new Button { Content = content, CornerRadius = new(10), MinHeight = 34, Padding = new(12,6,12,6),
+            VerticalAlignment = VerticalAlignment.Center };
+        if (primary)
+        {
+            button.Style = (Style)Application.Current.Resources["AccentButtonStyle"];
+            button.Background = Ink("006DE6"); button.Foreground = White;
+        }
+        if (flat) { button.Background = Clear; button.BorderBrush = Clear; }
+        if (label.Length > 0)
+        {
+            AutomationProperties.SetName(button, label);
+            ToolTipService.SetToolTip(button, label);
+        }
+        button.Click += (_,_) => Try(click);
+        return button;
+    }
+
+    Button IconButton(string glyph, string name, Action click, bool selected = false)
+    {
+        var b = ButtonOf(Glyph(glyph,17, selected ? Blue : null), click, name, flat:true);
+        b.Width = 37; b.Height = 35; b.Padding = new(0);
+        if (selected) b.Background = Ink("2987FF", 35);
+        return b;
+    }
+
+    Border Rule() => new() { Height = 1, Margin = new(0,8,0,8), Background = Line };
+
+    void Notify(string message, bool error = false)
+    {
+        Notice.Severity = error ? InfoBarSeverity.Warning : InfoBarSeverity.Informational;
+        Notice.Message = message;
+        Notice.IsOpen = true; noticeTimer.Stop(); noticeTimer.Start();
+    }
+
+    void Try(Action click)
+    {
+        try { click(); }
+        catch (Exception ex) { Notify(ex.Message, true); }
+    }
+
+    void Save()
+    {
+        if (readOnly) { Notify("本次更改仅在当前窗口有效。",true); return; }
+        try { store.Save(State); }
+        catch (Exception ex) { Notify("无法保存设置，请检查本地存储。", true); App.Log(ex); }
+    }
+
+    void Copy(string value)
+    {
+        var clip = new DataPackage();
+        clip.SetText(value); Clipboard.SetContent(clip); Clipboard.Flush();
+        Notify("已复制到剪贴板");
+    }
+
+    async Task Scan()
+    {
+        var generation = ++scanGeneration;
+        Foot.Text = "正在读取应用…";
+        var manual = State.Shortcuts.ToArray();
+        try
+        {
+            var entries = await ShellLibrary.OnSta(() => ShellLibrary.Read(manual));
+            if (generation != scanGeneration) return;
+            model.Apps = entries;
+            State.SeedSpaces(entries);
+            if (State.Spaces.Count == 0) State.Spaces.Add(new() {Name="日常"});
+            State.SpaceIndex = Math.Clamp(State.SpaceIndex, 0, State.Spaces.Count - 1);
+            model.Selected = entries.FirstOrDefault(a => a.Key == model.Selected?.Key)
+                ?? entries.FirstOrDefault(a => a.ShortName == "VS Code") ?? entries.FirstOrDefault();
+            Render();
+            await ShellLibrary.OnSta(() =>
+            {
+                foreach (var entry in entries)
+                {
+                    if (generation != scanGeneration) break;
+                    try
+                    {
+                        var icon = ShellLibrary.Icon(entry.IconPath) ?? ShellLibrary.Icon(entry.Target);
+                        if (icon != null) DispatcherQueue.TryEnqueue(() => SetIcon(entry.Key, icon));
+                    }
+                    catch (Exception) { /* A broken shell icon must not hide the application. */ }
+                }
+                return true;
+            });
+        }
+        catch (Exception ex) { App.Log(ex); Notify("读取应用失败。可按 F5 重试或手动添加程序。", true); }
+    }
+
+    readonly Dictionary<string,List<ContentControl>> iconHosts = [];
+    void SetIcon(string key, ShellLibrary.Pixels pixels)
+    {
+        var bmp = new WriteableBitmap(pixels.Width, pixels.Height);
+        using (var stream = bmp.PixelBuffer.AsStream()) stream.Write(pixels.Buffer);
+        bmp.Invalidate();
+        icons[key] = bmp;
+        if (iconHosts.TryGetValue(key, out var hosts))
+            foreach (var host in hosts) host.Content = new Image { Source = bmp, Stretch = Microsoft.UI.Xaml.Media.Stretch.Uniform };
+    }
+
+    ContentControl AppIcon(Entry entry, double size)
+    {
+        var host = new ContentControl { Width = size, Height = size, HorizontalAlignment = Center,
+            VerticalContentAlignment = VerticalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        if (icons.TryGetValue(entry.Key, out var bmp)) host.Content = new Image { Source = bmp, Stretch = Microsoft.UI.Xaml.Media.Stretch.Uniform };
+        else
+        {
+            host.Content = Glyph("\uECAA",size*0.72,Blue);
+            if (!iconHosts.ContainsKey(entry.Key)) iconHosts[entry.Key] = [];
+            iconHosts[entry.Key].Add(host);
+        }
+        return host;
+    }
+
+    void Navigate(string name, bool remember=true)
+    {
+        if (remember && name != CurrentPage)
+        {
+            history.RemoveRange(position+1,history.Count-position-1);
+            history.Add(name); position++;
+        }
+        model.PageName = name;
+        Search.Text = "";
+        Render();
+        Viewer.ChangeView(null,0,null,true);
+    }
+
+    void Render()
+    {
+        resizeKey = WidthKey;
+        bool narrow = Root.ActualWidth < 970;
+        SidebarColumn.Width = new(narrow ? 89 : Root.ActualWidth >= 1260 ? 226 : 205);
+        Brand.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
+        Root.Background = Ink(Dark ? "1C1D20" : "FDFDFF");
+        AppWindow.TitleBar.ButtonForegroundColor = Dark ? Colors.White : Colors.Black;
+        AppWindow.TitleBar.ButtonBackgroundColor = Colors.Transparent;
+        Sidebar.Background = new LinearGradientBrush
+        {
+            StartPoint = new(0,0), EndPoint = new(0.6,1),
+            GradientStops =
+            {
+                new() { Color = Ink(Dark ? "222D41" : "E5F0FF").Color, Offset = 0 },
+                new() { Color = Ink(Dark ? "292B38" : "F1EFFB").Color, Offset = 0.5 },
+                new() { Color = Ink(Dark ? "203148" : "DEEAFB").Color, Offset = 1 }
+            }
+        };
+        Heading.Text = CurrentPage;
+        Nav.Children.Clear(); BottomNav.Children.Clear();
+        void Item(string name,string glyph,string? color=null)
+        {
+            bool selected = CurrentPage == name;
+            var icon = Glyph(glyph,18,selected ? White : color == null ? null : Ink(color));
+            var content = Row(icon);
+            if (!narrow) content.Children.Add(Text(name,15,selected,selected ? White : null));
+            var b = ButtonOf(content,()=>Navigate(name),name,selected,!selected);
+            b.Padding = new(narrow? 3 : 11,8,narrow?3:8,8); b.Height = 42;
+            b.HorizontalContentAlignment = narrow ? Center : Left; b.HorizontalAlignment = HorizontalAlignment.Stretch;
+            (name == "设置" ? BottomNav : Nav).Children.Add(b);
+        }
+        foreach(var d in Destinations) Item(d.Name,d.Icon);
+        var add = IconButton("\uE710","新建分组",()=> _ = NewGroup(false));
+        Nav.Children.Add(narrow ? add : Pair(Text("我的分组",13,false,Muted),add));
+        Nav.Children[Nav.Children.Count-1].SetValue(FrameworkElement.MarginProperty,new Thickness(narrow?0:10,24,0,0));
+        for(var i=0;i<State.Groups.Count;i++) Item(State.Groups[i],"\uE8D5",Tints[i%Tints.Length]);
+        Item("设置","\uE713");
+        History.Children.Clear();
+        var back = IconButton("\uE76B","后退",()=>Navigate(history[--position],false));
+        var forward = IconButton("\uE76C","前进",()=>Navigate(history[++position],false));
+        back.IsEnabled = position>0; forward.IsEnabled = position<history.Count-1;
+        History.Children.Add(back); History.Children.Add(forward);
+        History.Visibility = Root.ActualWidth < 1040 ? Visibility.Collapsed : Visibility.Visible;
+        Views.Children.Clear(); Actions.Children.Clear(); Tools.Children.Clear();
+        Search.Width = Root.ActualWidth < 1040 ? 128 : 198;
+        Search.Visibility = CurrentPage is "设置" or "安装管理" ? Visibility.Collapsed : Visibility.Visible;
+        Search.PlaceholderText = CurrentPage switch {
+            "找软件"=>"搜索软件或用途","目录整理"=>"搜索目录","环境变量"=>"搜索 PATH",_=>"搜索应用"};
+        if (IsLibrary)
+        {
+            string[] labels = ["图标视图","列表视图","磁贴布局"];
+            string[] glyphs = ["\uECA5","\uE8FD","\uE80A"];
+            for (var i=0;i<3;i++)
+            {
+                int view=i;
+                Views.Children.Add(IconButton(glyphs[i],labels[i],()=>{
+                    State.View=view; Save(); Render();
+                },State.View==i));
+            }
+            Actions.Children.Add(IconButton("\uE710","添加本地应用",()=>_ = AddApp()));
+            Tools.Children.Add(IconButton("\uE946","切换详情",()=>{details=!details;Render();},details));
+        }
+        bool inspector = IsLibrary && details;
+        DetailColumn.Width = new(inspector ? Math.Clamp(Root.ActualWidth * .252,232,340) : 0);
+        Inspector.Visibility = inspector ? Visibility.Visible : Visibility.Collapsed;
+        RenderContent(false);
+    }
+
+    void RenderContent(bool top)
+    {
+        iconHosts.Clear();
+        Page.Children.Clear(); Panel.Children.Clear(); Bar.Children.Clear();
+        Foot.Text = "";
+        if (top) Viewer.ChangeView(null,0,null,true);
+        if (IsLibrary) RenderLibrary();
+        else switch (CurrentPage)
+        {
+            case "找软件": RenderCatalog(); break;
+            case "安装管理": RenderInstall(); break;
+            case "目录整理": RenderDirectories(); break;
+            case "环境变量": RenderEnvironment(); break;
+            case "设置": RenderSettings(); break;
+        }
+    }
+}

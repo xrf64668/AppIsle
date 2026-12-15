@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="src/AppIsle.Core/AppIsle.Core.csproj" />
+  <Project Path="src/AppIsle/AppIsle.csproj" />
+  <Project Path="tests/AppIsle.Tests/AppIsle.Tests.csproj" />
+</Solution>

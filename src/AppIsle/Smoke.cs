@@ -1,0 +1,52 @@
+using System.Runtime.InteropServices.WindowsRuntime;
+using Microsoft.UI.Xaml.Media.Imaging;
+using Windows.Graphics.Imaging;
+using Windows.Storage.Streams;
+
+namespace AppIsle;
+
+public sealed partial class MainWindow
+{
+    // Standalone test mode uses an isolated database and never starts an app or updater.
+    async Task SmokeTest()
+    {
+        try
+        {
+            var capture = Environment.GetEnvironmentVariable("APPISLE_CAPTURE");
+            async Task Capture(string name)
+            {
+                await Task.Delay(350);
+                if (string.IsNullOrWhiteSpace(capture)) return;
+                Directory.CreateDirectory(capture);
+                var bitmap=new RenderTargetBitmap();
+                await bitmap.RenderAsync(Root);
+                var pixels=await bitmap.GetPixelsAsync();
+                using var stream=new InMemoryRandomAccessStream();
+                var encoder=await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId,stream);
+                encoder.SetPixelData(BitmapPixelFormat.Bgra8,BitmapAlphaMode.Premultiplied,(uint)bitmap.PixelWidth,
+                    (uint)bitmap.PixelHeight,96,96,pixels.ToArray());
+                await encoder.FlushAsync();
+                stream.Seek(0);
+                using var file=File.Create(Path.Combine(capture,name+".png"));
+                await stream.AsStreamForRead().CopyToAsync(file);
+            }
+            await Capture("library");
+            State.View=2; editing=true; Render();
+            await Capture("tiles");
+            State.View=1; Render();
+            await Task.Delay(150);
+            Navigate("找软件"); Search.Text="解压文件";
+            if(Page.Children.Count<2)throw new InvalidOperationException("Search failed");
+            await Capture("search");
+            Navigate("安装管理");
+            await Task.Delay(150);
+            Navigate("环境变量"); await Task.Delay(150);
+            Navigate("目录整理"); await Task.Delay(150);
+            Navigate("设置"); State.Theme="深色"; SetTheme();
+            await Capture("settings");
+            File.WriteAllText(Path.Combine(App.DataPath,"smoke.txt"),$"Apps={model.Apps.Count}; Icons={icons.Count}; OK");
+        }
+        catch(Exception ex){App.Log(ex);Environment.ExitCode=2;}
+        finally{Close();}
+    }
+}

@@ -1,0 +1,85 @@
+name: Windows release
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-2025
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      preview: ${{ steps.version.outputs.preview }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      - name: Resolve release version
+        id: version
+        shell: pwsh
+        run: |
+          $base = ([xml](Get-Content Directory.Build.props -Raw)).Project.PropertyGroup.VersionPrefix
+          $version = "$base-preview.$env:GITHUB_RUN_NUMBER"
+          $preview = 'true'
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            if ($env:GITHUB_REF_NAME -notmatch '^v(\d+\.\d+\.\d+)$') { throw 'Use vMAJOR.MINOR.PATCH' }
+            $version = $Matches[1]
+            $preview = 'false'
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "preview=$preview" >> $env:GITHUB_OUTPUT
+      - name: Check library behavior
+        run: dotnet run -c Release --project tests/AppIsle.Tests
+  package:
+    needs: verify
+    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime: [win-x64, win-arm64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet tool restore
+      - name: Publish and package
+        shell: pwsh
+        run: ./scripts/Pack.ps1 -Version '${{ needs.verify.outputs.version }}' -Runtime '${{ matrix.runtime }}'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AppIsle-${{ matrix.runtime }}
+          path: artifacts/release/${{ needs.verify.outputs.version }}/${{ matrix.runtime }}/
+          if-no-files-found: error
+          retention-days: 7
+  release:
+    needs: [verify, package]
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: windows-2025
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: AppIsle-*
+          path: packages
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          PREVIEW: ${{ needs.verify.outputs.preview }}
+        run: |
+          $files = Get-ChildItem packages -Recurse -File
+          if ($files.Name | Group-Object | Where-Object Count -gt 1) { throw 'Duplicate release asset name' }
+          if (@($files.Name -like '*Setup.exe').Count -ne 2) { throw 'Missing installer' }
+          $options = @()
+          if ($env:PREVIEW -eq 'true') { $options += '--prerelease' }
+          $paths = $files.FullName
+          gh release create "v$env:VERSION" @paths --repo "$env:GITHUB_REPOSITORY" --target "$env:GITHUB_SHA" --title "归屿 AppIsle $env:VERSION" --generate-notes --notes 'Windows 11 · Intel / AMD 请选择 win-x64，骁龙请选择 win-arm64。安装版选 Setup.exe，免安装版选 Portable.zip。当前构建未使用代码签名证书。' @options
+          if ($LASTEXITCODE) { throw 'GitHub Release failed' }

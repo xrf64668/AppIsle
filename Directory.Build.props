@@ -1,0 +1,11 @@
+<Project>
+  <PropertyGroup>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <VersionPrefix>0.1.0</VersionPrefix>
+    <VersionSuffix>dev</VersionSuffix>
+    <Authors>AppIsle</Authors>
+    <Company>AppIsle</Company>
+    <Copyright>Copyright © 2026 xrf64668</Copyright>
+  </PropertyGroup>
+</Project>

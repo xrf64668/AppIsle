@@ -1,0 +1,11 @@
+**/obj/
+**/bin/
+.vs/
+.idea/
+*.user
+*.suo
+artifacts/
+TestResults/
+*.pfx
+*.snk
+.local/

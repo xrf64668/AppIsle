@@ -14,16 +14,29 @@ if(args is ["--check-online"])
         if(details.Digest!=git.For(System.Runtime.InteropServices.RuntimeInformation.OSArchitecture)?.Sha256)
             throw new InvalidDataException("Git publisher and WinGet disagree");
         Console.WriteLine($"Git publisher + WinGet {git.Version}, {hits.Count} results");
+        foreach(var query in new[]{"谷歌浏览器官网下载","微信电脑版","火狐浏览器官网"})
+        {
+            var first=(await OnlineCatalog.Search(query,token)).First();
+            if(first.Id!=OnlineCatalog.SearchTerms(query).PreferredId)throw new InvalidDataException("Wrong first result for "+query);
+            Console.WriteLine(query+" → "+first.Id);
+        }
         var temp=Directory.CreateTempSubdirectory("appisle-fetch-").FullName;
         try
         {
             var editor=await OnlineCatalog.Details("Notepad++.Notepad++",token);
             var path=await OnlineCatalog.Download(editor,temp,token);
+            var entry=DownloadHistory.Saved(OnlineInstall.ProductFor(editor),path,editor,null);
+            if(await DownloadHistory.Check(entry,token)!=DownloadCheck.Match)throw new InvalidDataException("WinGet recheck failed");
             Console.WriteLine("Downloaded and verified "+Path.GetFileName(path));
             foreach(var package in new[]{git.X64,git.Arm64})
             {
                 using var download=await InstallerDownload.Prepare(git,package,null,token);
                 var saved=await InstallerDownload.Save(download.FileName,temp,Path.GetFileName(package.Url),package.Sha256,token);
+                if(package==git.For(System.Runtime.InteropServices.RuntimeInformation.OSArchitecture))
+                {
+                    var native=DownloadHistory.Saved(Catalog.ById("Git")!,saved,null,git);
+                    if(await DownloadHistory.Check(native,token)!=DownloadCheck.Match)throw new InvalidDataException("Git recheck failed");
+                }
                 Console.WriteLine("Verified "+Path.GetFileName(saved));
             }
         }
@@ -192,4 +205,5 @@ InventoryChecks.Run(Check);
 InstallChecks.Run(Check);
 SmartChecks.Run(Check).GetAwaiter().GetResult();
 OnlineChecks.Run(Check).GetAwaiter().GetResult();
+DownloadChecks.Run(Check).GetAwaiter().GetResult();
 Console.WriteLine($"{passed} checks passed.");

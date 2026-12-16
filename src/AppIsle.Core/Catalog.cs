@@ -104,13 +104,29 @@ public static class Catalog
 
     public static Product? ById(string id) => All.FirstOrDefault(p=>p.Folder==id);
 
-    // Broad search terms never influence which URL can be opened or which package is tracked.
-    public static IEnumerable<Product> Search(string query, string? category = null)
+    // Search aliases must not change local application detection or installation identity.
+    public static string SearchTerm(string query)
     {
         var input = query.Trim();
-        foreach(var suffix in new[]{"官方下载","官网下载","官网","下载"})
+        foreach(var suffix in new[]{"官方网站下载","官方下载安装","官网下载","官方下载","官方网站","官网","下载"})
             if(input.Length > suffix.Length && input.EndsWith(suffix,StringComparison.Ordinal))
             { input = input[..^suffix.Length].TrimEnd(); break; }
+        return input.ToLowerInvariant() switch
+        {
+            "谷歌" or "谷歌浏览器" or "chrome浏览器" => "Google Chrome",
+            "火狐" or "火狐浏览器" or "huohu" => "Firefox",
+            "微软浏览器" or "微软edge" or "edge浏览器" => "Microsoft Edge",
+            "微信电脑版" or "电脑版微信" or "微信pc版" => "微信",
+            "腾讯qq" or "qq电脑版" => "QQ",
+            "7zip" => "7-Zip",
+            "vs code" or "vscode" => "Visual Studio Code",
+            _ => input
+        };
+    }
+
+    public static IEnumerable<Product> Search(string query, string? category = null)
+    {
+        var input = SearchTerm(query);
         var exact = ForName(input);
         var words = input.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         bool Match(Product p, string term) => p.Matches(term,p.Category);

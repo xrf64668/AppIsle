@@ -124,7 +124,7 @@ public sealed partial class MainWindow : Window
         Closed += (_, _) => {tileDrag?.Detach();lookup?.Cancel();};
         AppWindow.Closing += (_,args)=>
         {
-            if(transfer!=null){args.Cancel=true;transfer.Cancel();Notify("正在取消下载，请稍后关闭。");return;}
+            if(transfer!=null){args.Cancel=true;transfer.Cancel();Notify("正在取消任务，请稍后关闭。");return;}
             if(!SetupBusy)return;
             args.Cancel=true;
             if(runningJob!=null){Navigate("安装管理");ShowRecord(runningJob);}
@@ -431,6 +431,7 @@ public sealed partial class MainWindow : Window
             var online=ButtonOf(Row(Glyph("\uE774",15,Blue),Text("搜官网",14,true,Blue)),()=>_ = SearchWeb(),"搜官网 · Enter",flat:true);
             online.Background=Ink("388BED",26);online.CornerRadius=new(16);
             Tools.Children.Add(online);
+            Tools.Children.Add(IconButton("\uE896","下载中心",()=>ShowDownloads()));
         }
         if (IsLibrary)
         {

@@ -13,6 +13,7 @@ public sealed record PackageDetails(PackageHit Hit,string Publisher,Uri Homepage
 {
     public string? Suffix=>Link is null?null:Path.GetExtension(Link.AbsolutePath).ToLowerInvariant();
     public bool CanSave=>Downloadable && Digest!=null && Suffix is ".exe" or ".msi";
+    public string DownloadName=>Hit.Id+"-"+Hit.Version+"-"+OnlineCatalog.ArchitectureName+Suffix;
     public bool CanInstall=>Type=="inno" && Suffix==".exe" && Digest!=null && License!=null;
     public Product ToProduct()=>new(Hit.Name,Publisher,"其他",Homepage.AbsoluteUri,"WinGet."+Hit.Id);
 }
@@ -123,16 +124,25 @@ public static partial class OnlineCatalog
             throw new InvalidOperationException("无法确认 Microsoft WinGet 社区源，请检查 WinGet 版本与默认源。");
     }
 
-    public static async Task<List<PackageHit>> Search(string query,CancellationToken token)
+    public static (string Text,string? PreferredId) SearchTerms(string query)
     {
-        query=query.Trim();
+        query=Catalog.SearchTerm(query);
         if(query.Length is <1 or >90 || query[0]=='-' || query.Any(char.IsControl))
             throw new ArgumentException("请输入软件名称或软件包 ID。");
+        var id=Catalog.ForName(query) is { } product ? OnlineInstall.Id(product) : null;
+        return (id!=null && query.Any(c=>!char.IsAscii(c)) ? id : query,id);
+    }
+
+    public static async Task<List<PackageHit>> Search(string query,CancellationToken token)
+    {
+        var (text,preferred)=SearchTerms(query);
         await CheckSource(token).ConfigureAwait(false);
-        var result=await Command(["search","--source","winget","--query",query,"--count","15"],token).ConfigureAwait(false);
+        var result=await Command(["search","--source","winget","--query",text,"--count","15"],token).ConfigureAwait(false);
         if(result.Code!=0 && !result.Output.Contains("No package found"))
             throw new InvalidOperationException("搜索未完成，请检查网络或 WinGet 服务。");
-        return ReadHits(result.Output);
+        return ReadHits(result.Output).OrderByDescending(h=>h.Id==preferred)
+            .ThenByDescending(h=>h.Id.Equals(text,StringComparison.OrdinalIgnoreCase))
+            .ThenByDescending(h=>h.Name.Equals(text,StringComparison.OrdinalIgnoreCase)).ToList();
     }
 
     public static async Task<PackageDetails> Details(string id,CancellationToken token)
@@ -173,8 +183,7 @@ public static partial class OnlineCatalog
             var result=await Command(["download",..args,"--download-directory",directory],token,600).ConfigureAwait(false);
             if(result.Code!=0)throw new InvalidOperationException("WinGet 下载未完成，请核对平台条款、网络或前往项目主页。");
             string file=Directory.EnumerateFiles(directory,"*"+package.Suffix).Single();
-            return await InstallerDownload.Save(file,folder,package.Hit.Id+"-"+package.Hit.Version+"-"+ArchitectureName+
-                package.Suffix,package.Digest!,token).ConfigureAwait(false);
+            return await InstallerDownload.Save(file,folder,package.DownloadName,package.Digest!,token).ConfigureAwait(false);
         }
         finally
         {

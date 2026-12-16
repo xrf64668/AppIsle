@@ -2,7 +2,6 @@ using AppIsle.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using System.Runtime.InteropServices;
-using Windows.Storage.Pickers;
 using static Microsoft.UI.Xaml.HorizontalAlignment;
 
 namespace AppIsle;
@@ -48,20 +47,26 @@ public sealed partial class MainWindow
         try
         {
             if(package==null && item.Folder=="Git" && !await RefreshGit())return;
-            var payload=InstallerCatalog.Native(item.Folder)?.For(RuntimeInformation.OSArchitecture);
+            var recipe=InstallerCatalog.Native(item.Folder);
+            var payload=recipe?.For(RuntimeInformation.OSArchitecture);
             string title=package?.Hit.Name??item.Name;
             string url=package?.Link?.AbsoluteUri??payload?.Url??throw new InvalidOperationException("安装包不可用。");
             var body=new StackPanel{Spacing=9};
-            body.Children.Add(Text(title+"  ·  "+(package?.Hit.Version??InstallerCatalog.Native(item.Folder)?.Version)+"  ·  "+ArchLabel,16,true));
+            body.Children.Add(Text(title+"  ·  "+(package?.Hit.Version??recipe?.Version)+"  ·  "+ArchLabel,16,true));
             body.Children.Add(Text("下载地址",13,false,Muted));
             var link=Text(url,13);link.IsTextSelectionEnabled=true;body.Children.Add(link);
             body.Children.Add(Text("SHA-256  "+(package?.Digest??payload!.Sha256),12,false,Muted));
             body.Children.Add(Text("请核对来源。校验通过后保存到你选择的文件夹，不会自动运行。",14));
-            if(!await Confirm("仅下载安装包",body,"选择保存目录"))return;
-            var picker=new FolderPicker();
-            WinRT.Interop.InitializeWithWindow.Initialize(picker,WinRT.Interop.WindowNative.GetWindowHandle(this));
-            picker.FileTypeFilter.Add("*");
-            var folder=await picker.PickSingleFolderAsync();
+            string fileName=package?.DownloadName??Path.GetFileName(url);
+            var folder=await ConfirmDownload(body);
+            while(folder!=null && DownloadHistory.Occupied(folder,fileName))
+            {
+                var warning=new StackPanel{Spacing=10};
+                warning.Children.Add(Text(fileName,15,true));
+                warning.Children.Add(Text("这个位置已被占用。归屿会保留原文件，你可以另选目录，或取消后到下载中心核对已有安装包。",14));
+                if(!await Confirm("已有同名文件",warning,"另选目录"))return;
+                folder=await PickDownloadFolder();
+            }
             if(folder==null || transfer!=null || SetupBusy || updating)return;
             using var cancel=new CancellationTokenSource();
             transfer=cancel;
@@ -71,18 +76,17 @@ public sealed partial class MainWindow
             {
                 string destination;
                 if(package!=null)
-                    destination=await OnlineCatalog.Download(package,folder.Path,cancel.Token);
+                    destination=await OnlineCatalog.Download(package,folder,cancel.Token);
                 else
                 {
-                    var recipe=InstallerCatalog.Native(item.Folder)!;
                     var progress=new Progress<int>(percent=>
                     {
                         if(transfer==cancel && transferLabel!=null)transferLabel.Text=transferTitle+"  "+percent+"%";
                     });
-                    using var file=await InstallerDownload.Prepare(recipe,payload!,progress,cancel.Token);
-                    destination=await InstallerDownload.Save(file.FileName,folder.Path,Path.GetFileName(url),payload!.Sha256,cancel.Token);
+                    using var file=await InstallerDownload.Prepare(recipe!,payload!,progress,cancel.Token);
+                    destination=await InstallerDownload.Save(file.FileName,folder,fileName,payload!.Sha256,cancel.Token);
                 }
-                Notify("已核对 SHA-256，安装包已保存到 "+destination);
+                DownloadComplete(item,destination,package,recipe);
             }
             finally {transfer=null;RenderContent(false);}
         }

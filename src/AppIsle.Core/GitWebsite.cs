@@ -13,7 +13,7 @@ public static class GitWebsite
     static async Task<string> Get(string url,CancellationToken token)
     {
         using var request=new HttpRequestMessage(HttpMethod.Get,url);
-        request.Headers.UserAgent.ParseAdd("AppIsle/0.5");
+        request.Headers.UserAgent.ParseAdd(InstallerDownload.UserAgent);
         using var response=await Client.SendAsync(request,token).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
         return await response.Content.ReadAsStringAsync(token).ConfigureAwait(false);

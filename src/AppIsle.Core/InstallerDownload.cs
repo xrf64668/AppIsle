@@ -6,6 +6,7 @@ namespace AppIsle.Core;
 // Keep a read lock from the final digest check until the installer exits.
 public sealed class InstallerDownload : IDisposable
 {
+    internal static readonly string UserAgent="AppIsle/"+typeof(InstallerDownload).Assembly.GetName().Version!.ToString(2);
     const int Limit=300*1024*1024;
     static readonly HttpClient Client=new(new HttpClientHandler { AllowAutoRedirect=false, UseCookies=false })
         { Timeout=Timeout.InfiniteTimeSpan };
@@ -47,8 +48,9 @@ public sealed class InstallerDownload : IDisposable
 
     public static async Task<string> Save(string source,string folder,string name,string digest,CancellationToken token)
     {
-        var destination=InstallPaths.Target(folder,name);
-        string temp=Path.Combine(folder,".AppIsle-"+Guid.NewGuid().ToString("N")+".partial");
+        var parent=DownloadHistory.ValidateFolder(folder);
+        var destination=InstallPaths.Target(parent,name);
+        string temp=Path.Combine(parent,".AppIsle-"+Guid.NewGuid().ToString("N")+".partial");
         bool created=false;
         try
         {
@@ -76,7 +78,7 @@ public sealed class InstallerDownload : IDisposable
         {
             if(!recipe.Allows(uri,payload))throw new InvalidDataException("安装包跳转到了未授权的下载站点。");
             using var request=new HttpRequestMessage(HttpMethod.Get,uri);
-            request.Headers.UserAgent.ParseAdd("AppIsle/0.5");
+            request.Headers.UserAgent.ParseAdd(UserAgent);
             using var response=await Client.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,token).ConfigureAwait(false);
             if(response.StatusCode is HttpStatusCode.Redirect or HttpStatusCode.MovedPermanently or
                 HttpStatusCode.RedirectMethod or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect)

@@ -24,6 +24,13 @@ public static class InstallPaths
 
     public static string Target(string root, string name)
     {
+        var target = Child(root,name);
+        if (File.Exists(target)) throw new IOException("目标位置已有同名文件，请修改子文件夹名。");
+        return target;
+    }
+
+    internal static string Child(string root,string name)
+    {
         var parent = ValidateRoot(root);
         if (string.IsNullOrWhiteSpace(name) || name.Length > 255 || name != name.Trim() ||
             name.EndsWith('.') || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
@@ -34,7 +41,6 @@ public static class InstallPaths
         var target = Path.GetFullPath(Path.Combine(parent, name));
         if (!string.Equals(Path.GetDirectoryName(target),parent,StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("目标必须位于所选目录内。");
-        if (File.Exists(target)) throw new IOException("目标位置已有同名文件，请修改子文件夹名。");
         return target;
     }
 

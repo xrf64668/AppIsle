@@ -140,6 +140,11 @@ public sealed partial class MainWindow
                 PlanFor(OnlineInstall.ProductFor(selectedPackage));
                 await Capture("git-plan");
                 Navigate("找软件");
+                Search.Text="谷歌浏览器官网下载";
+                await Task.Delay(250);
+                await SearchWeb();
+                if(selectedPackage?.Hit.Id!="Google.Chrome")throw new InvalidOperationException("Localized search failed: "+lookupError);
+                await Capture("online-localized");
                 Search.Text="WizTree";
                 await Task.Delay(250);
                 await SearchWeb();
@@ -242,6 +247,60 @@ public sealed partial class MainWindow
                 runningJob=null;
                 await Capture("checked");
             }
+            ShowDownloads();
+            if(State.Downloads.Count!=0 || installTab!=DownloadsTab)throw new InvalidOperationException("Empty downloads failed");
+            await Capture("downloads-empty");
+            var rootBefore=State.InstallRoot;
+            SetDownloadFolder(App.DataPath);
+            if(store.Load().DownloadFolder!=App.DataPath || State.InstallRoot!=rootBefore)
+                throw new InvalidOperationException("Download location changed the install root");
+            var confirmSave=ConfirmDownload(new StackPanel());
+            await SubmitDialog(confirmSave);
+            if(await confirmSave!=App.DataPath)throw new InvalidOperationException("Remembered download directory failed");
+            SetDownloadFolder("");
+            if(Environment.GetCommandLineArgs().Contains("--check-downloads"))
+            {
+                // Explicit opt-in network test. Only verified copies in the new smoke-test folder, never run.
+                var saved=new List<string>();
+                try
+                {
+                    foreach(var id in new[]{"7-Zip","SumatraPDF","Git"})
+                    {
+                        var recipe=InstallerCatalog.Native(id)!;
+                        var payload=recipe.For(System.Runtime.InteropServices.RuntimeInformation.OSArchitecture)!;
+                        using var temp=await InstallerDownload.Prepare(recipe,payload,null,default);
+                        var file=await InstallerDownload.Save(temp.FileName,App.DataPath,Path.GetFileName(payload.Url),payload.Sha256,default);
+                        saved.Add(file);
+                        DownloadComplete(Catalog.ById(id)!,file,null,recipe);
+                    }
+                    ShowDownloads();
+                    await Recheck(State.Downloads[0]);
+                    if(store.Load().Downloads is not [{LastCheck:DownloadCheck.Match},_,_])
+                        throw new InvalidOperationException("Published packages failed verification");
+                    await Capture("downloads");
+                    await SubmitDialog(RemoveDownloads());
+                    if(saved.Any(file=>!File.Exists(file)))throw new InvalidOperationException("Clearing history removed a file");
+                }
+                finally {foreach(var path in saved)File.Delete(path);}
+            }
+            var samplePath=Path.Combine(App.DataPath,"sample.msi");
+            File.WriteAllBytes(samplePath,new byte[2048]);
+            var sample=new PackageDetails(new("Example.Sample","示例应用","1.0"),"Example",new("https://example.org/"),
+                null,"msi",new("https://example.org/sample.msi"),
+                Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(samplePath))),true);
+            DownloadComplete(sample.ToProduct(),samplePath,sample,null);
+            ShowDownloads();
+            await Recheck(State.Downloads.Single());
+            if(store.Load().Downloads.Single().LastCheck!=DownloadCheck.Match)throw new InvalidOperationException("Recheck failed");
+            File.WriteAllText(samplePath,"replaced");
+            await Recheck(State.Downloads.Single());
+            if(store.Load().Downloads.Single().LastCheck!=DownloadCheck.Mismatch)throw new InvalidOperationException("Missed changed file");
+            await Capture("download-warning");
+            State.Theme="深色";SetTheme();
+            await Capture("download-warning-dark");
+            await SubmitDialog(RemoveDownloads(State.Downloads.Single()));
+            if(!File.Exists(samplePath) || store.Load().Downloads.Count!=0)throw new InvalidOperationException("History removal failed");
+            File.Delete(samplePath);
             Navigate("环境变量"); await Task.Delay(150);
             Navigate("目录整理"); await Task.Delay(150);
             Navigate("设置"); State.Theme="深色"; SetTheme();

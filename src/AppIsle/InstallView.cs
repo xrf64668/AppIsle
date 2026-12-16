@@ -28,12 +28,13 @@ public sealed partial class MainWindow
 
     void RenderInstall()
     {
-        var tabs=Tabs(["安装计划","目录规则","安装记录"],installTab,ChangeInstallTab);
+        var tabs=Tabs(["安装计划","目录规则","安装记录","下载中心"],installTab,ChangeInstallTab);
         var action=installTab==2
             ? IconButton("\uE72C","刷新应用库并核对记录",()=>_ = Scan())
             : IconButton("\uE721","去找软件",()=>Navigate("找软件"));
         Bar.Children.Add(Pair(tabs,action));
         if(installTab==2) { RenderRecords(); return; }
+        if(installTab==DownloadsTab) { RenderDownloads(); return; }
         var path=InstallPaths.Resolve(State,plan);
         if(installTab==0)RenderPlan(path); else RenderRules();
         ProductHeading(plan);

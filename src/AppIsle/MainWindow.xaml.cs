@@ -88,7 +88,15 @@ public sealed partial class MainWindow : Window
         Search.TextChanged += (_,_) => { if (ready) RenderContent(true); };
         BindKey(VirtualKey.K, VirtualKeyModifiers.Control, () => { Search.Focus(FocusState.Programmatic); Search.SelectAll(); });
         BindKey(VirtualKey.F5, VirtualKeyModifiers.None, () => _ = Scan());
-        BindKey(VirtualKey.Escape, VirtualKeyModifiers.None, () => Search.Text = "");
+        BindKey(VirtualKey.Escape, VirtualKeyModifiers.None, () =>
+        {
+            if (tileDrag?.Cancel() != true) Search.Text = "";
+        });
+        Activated += (_, e) =>
+        {
+            if (e.WindowActivationState == WindowActivationState.Deactivated) tileDrag?.Cancel();
+        };
+        Closed += (_, _) => tileDrag?.Detach();
     }
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
@@ -399,6 +407,8 @@ public sealed partial class MainWindow : Window
 
     void RenderContent(bool top)
     {
+        tileDrag?.Detach();
+        tileDrag = null;
         iconHosts.Clear();
         Page.Children.Clear(); Panel.Children.Clear(); Bar.Children.Clear();
         Foot.Text = "";

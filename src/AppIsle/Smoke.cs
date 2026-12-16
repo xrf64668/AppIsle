@@ -33,6 +33,30 @@ public sealed partial class MainWindow
             await Capture("library");
             State.View=2; editing=true; Render();
             await Capture("tiles");
+            if (tileDrag is { } drag && Space.Tiles.Count >= 3)
+            {
+                var initial = Space.Tiles.ToArray();
+                int from = Math.Clamp(initial.Length / 2, 0, initial.Length - 3);
+                var to = from + 2;
+                drag.Begin(from, drag.CenterOf(from));
+                var point = drag.CenterOf(to);
+                drag.Move(new(point.X - 12, point.Y - 14));
+                await Capture("drag");
+                if (!Space.Tiles.SequenceEqual(initial)) throw new InvalidOperationException("Preview persisted too early");
+                drag.Cancel();
+                await Task.Delay(400);
+                if (!Space.Tiles.SequenceEqual(initial) || tileDrag == null || tileDrag == drag)
+                    throw new InvalidOperationException("Drag cancellation failed");
+                editing = false;
+                RenderContent(false);
+                drag = tileDrag ?? throw new InvalidOperationException("Missing normal tile view");
+                drag.Begin(from, drag.CenterOf(from));
+                drag.Move(drag.CenterOf(to));
+                drag.End(true);
+                await Task.Delay(400);
+                if (Space.Tiles[to] != initial[from] || tileDrag == drag || store.Load().Spaces[State.SpaceIndex].Tiles[to].Key != initial[from].Key)
+                    throw new InvalidOperationException("Drop failed");
+            }
             State.View=1; Render();
             await Task.Delay(150);
             Search.Text="火狐";

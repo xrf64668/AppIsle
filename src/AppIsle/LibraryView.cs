@@ -3,7 +3,6 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Automation;
 using System.Diagnostics;
-using Microsoft.UI.Xaml.Input;
 using Windows.Storage.Pickers;
 using static Microsoft.UI.Xaml.HorizontalAlignment;
 
@@ -259,7 +258,7 @@ public sealed partial class MainWindow
                 label.TextAlignment=TextAlignment.Center; label.MaxLines=1; label.TextTrimming=TextTrimming.CharacterEllipsis;
                 content.Children.Add(label);
             }
-            var b=ButtonOf(content,()=>{if(editing){model.Selected=app;RenderContent(false);}else Launch(app);},app.Name);
+            var b=ButtonOf(content,()=>ActivateTile(app),app.Name);
             b.Padding=new(3);b.HorizontalContentAlignment=Stretch;
             b.HorizontalAlignment=Stretch;b.VerticalAlignment=VerticalAlignment.Stretch;
             b.CornerRadius=new(Math.Min(18,unit/4)); b.BorderThickness=new(2);
@@ -271,74 +270,16 @@ public sealed partial class MainWindow
             Grid.SetColumnSpan(b,cell.Width);Grid.SetRowSpan(b,cell.Height);
             grid.Children.Add(b);
         }
-        if (editing) EnableReorder(grid, buttons, tiles, entries);
+        tileDrag = new TileDrag(this, grid, buttons, tiles, entries, unit + grid.ColumnSpacing);
         Page.Children.Add(grid);
         RenderInspector(model.Selected!,tiles.First(t=>t.Key==model.Selected!.Key),tiles);
-        Foot.Text=editing?"拖动磁贴调整位置，选择磁贴编辑外观":"单击磁贴打开应用";
+        Foot.Text=editing?"拖动调整位置，单击编辑外观":"单击打开应用，拖动调整位置";
     }
 
-    // A single capture layer avoids Button press handling and keeps the drag inside this grid.
-    void EnableReorder(Grid grid, List<Button> buttons, List<Tile> tiles, Dictionary<string,Entry> entries)
+    void ActivateTile(Entry app)
     {
-        var layer = new Border { Background = Clear, ManipulationMode = ManipulationModes.None };
-        Grid.SetColumnSpan(layer, grid.ColumnDefinitions.Count);
-        Grid.SetRowSpan(layer, grid.RowDefinitions.Count);
-        grid.Children.Add(layer);
-        uint? pointer = null;
-        int source = -1, target = -1;
-        string hint = "";
-        int Hit(PointerRoutedEventArgs args) => buttons.FindIndex(button =>
-        {
-            var point = args.GetCurrentPoint(button).Position;
-            return point.X >= 0 && point.Y >= 0 && point.X < button.ActualWidth && point.Y < button.ActualHeight;
-        });
-        void Reset()
-        {
-            if (pointer == null) return;
-            pointer = null;
-            buttons[source].Opacity = 1;
-            if (target >= 0) buttons[target].BorderBrush = entries[tiles[target].Key] == model.Selected ? Blue : Clear;
-            Foot.Text = hint;
-            source = target = -1;
-        }
-        layer.PointerPressed += (_, e) =>
-        {
-            if (pointer != null || !e.GetCurrentPoint(layer).Properties.IsLeftButtonPressed) return;
-            int index = Hit(e);
-            if (index < 0 || !layer.CapturePointer(e.Pointer)) return;
-            pointer = e.Pointer.PointerId;
-            source = index;
-            hint = Foot.Text;
-            buttons[source].Opacity = .55;
-            e.Handled = true;
-        };
-        layer.PointerMoved += (_, e) =>
-        {
-            if (pointer != e.Pointer.PointerId) return;
-            int index = Hit(e);
-            if (index == target) return;
-            if (target >= 0) buttons[target].BorderBrush = entries[tiles[target].Key] == model.Selected ? Blue : Clear;
-            target = index;
-            if (target >= 0) buttons[target].BorderBrush = Blue;
-            Foot.Text = target >= 0 && target != source
-                ? $"松开移到「{entries[tiles[target].Key].ShortName}」的位置" : hint;
-            e.Handled = true;
-        };
-        layer.PointerReleased += (_, e) =>
-        {
-            if (pointer != e.Pointer.PointerId) return;
-            int from = source, to = Hit(e);
-            Reset();
-            layer.ReleasePointerCapture(e.Pointer);
-            e.Handled = true;
-            if (to < 0) return;
-            var moved = tiles[from];
-            model.Selected = entries[moved.Key];
-            if (Space.MoveVisible(moved.Key, tiles[to].Key, tiles)) Save();
-            RenderContent(false);
-        };
-        layer.PointerCanceled += (_, e) => { if (pointer == e.Pointer.PointerId) Reset(); };
-        layer.PointerCaptureLost += (_, e) => { if (pointer == e.Pointer.PointerId) Reset(); };
+        if (editing) { model.Selected = app; RenderContent(false); }
+        else Launch(app);
     }
 
     async Task PinToSpace(Entry entry)

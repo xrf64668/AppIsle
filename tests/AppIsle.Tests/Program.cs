@@ -48,6 +48,19 @@ var first=filtered.Pin("A"); var hidden=filtered.Pin("B"); var second=filtered.P
 Check(filtered.MoveVisible("A","D",[first,second,last]) && filtered.Tiles.SequenceEqual([second,hidden,last,first]),"drag preserves filtered-out slots");
 Check(filtered.MoveVisible("A","C",[second,last,first]) && filtered.Tiles.SequenceEqual([first,hidden,second,last]),"drag reverse order");
 Check(!filtered.MoveVisible("A","A",[first,last]) && !filtered.MoveVisible("A","B",[first,last]),"invalid drag is ignored");
+var drag = new TileDragLayout([TileSize.Wide,TileSize.Medium,TileSize.Medium,TileSize.Medium],8,1);
+Check(!drag.PointAt(4.5,.5) && !drag.PointAt(6.01,.5), "small movements and seams retain current slot");
+Check(drag.PointAt(7,1) && drag.Target==2 && drag.Positions[1].X==6 && drag.Positions[2].X==4, "neighbor yields before release");
+Check(!drag.PointAt(7,1) && !drag.PointAt(-1,1) && drag.Target==2, "stationary pointer cannot oscillate");
+Check(drag.PointAt(7,3) && drag.Target==3, "drag into trailing whitespace appends");
+Check(drag.PointAt(5,1) && drag.Positions.SequenceEqual(drag.Original), "return to source restores original layout");
+var fast = new TileSpring();
+var slow = new TileSpring();
+for (int i=0;i<12;i++) fast.Advance(150,1.0/120);
+for (int i=0;i<6;i++) slow.Advance(150,1.0/60);
+Check(Math.Abs(fast.Value-slow.Value)<.001 && slow.Value>110 && slow.Value<150,"continuous motion at different frame rates");
+slow.Advance(-50,.25);
+Check(Math.Abs(slow.Value+50)<.5,"mid-flight retarget settles without a visible jump");
 var groups = new Preferences();
 groups.SeedSpaces(entries);
 groups.Shortcuts.Add("custom");
@@ -71,6 +84,19 @@ foreach(var columns in new[]{4,8})
 {
     var sizes=Enumerable.Range(0,90).Select(_=>(TileSize)rng.Next(4)).ToArray();
     var grid=TileGrid.Pack(sizes,columns).ToList();
+    bool consistent=true;
+    for(int i=0;i<sizes.Length;i+=7)
+    {
+        var preview=new TileDragLayout(sizes,columns,i);
+        int next=(i+19)%sizes.Length;
+        var destination=grid[next];
+        preview.PointAt(destination.X+.5, destination.Y+.5);
+        var order=Enumerable.Range(0,sizes.Length).ToList();
+        order.RemoveAt(i); order.Insert(next,i);
+        consistent &= preview.Target==next && order.Select(k=>preview.Positions[k])
+            .SequenceEqual(TileGrid.Pack(order.Select(k=>sizes[k]),columns));
+    }
+    Check(consistent,$"{columns}-column mixed-size preview agrees with drop");
     HashSet<(int,int)> cells=[];
     Check(grid.Count==sizes.Length && grid.All(c=>c.X+c.Width<=columns && c.X>=0),$"{columns}-column bounds");
     Check(grid.All(c=>Enumerable.Range(c.X,c.Width).All(x=>Enumerable.Range(c.Y,c.Height).All(y=>cells.Add((x,y))))), "no overlapping tiles");

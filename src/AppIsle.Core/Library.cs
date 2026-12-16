@@ -227,20 +227,25 @@ public static class TileGrid
     public static IEnumerable<Cell> Pack(IEnumerable<TileSize> sizes, int columns)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(columns, 2);
-        HashSet<(int x, int y)> used = [];
+        // Each shape can resume at its previous first fit. Occupied cells never become free.
+        var rows = new List<bool[]>();
+        var next = new Dictionary<TileSize, int>();
         foreach (var size in sizes)
         {
             var width = Math.Min(columns, size switch { TileSize.Small => 1, TileSize.Medium => 2, _ => 4 });
             var height = size switch { TileSize.Small => 1, TileSize.Large => 4, _ => 2 };
-            for (int i = 0; ; i++)
+            for (int i = next.GetValueOrDefault(size); ; i++)
             {
-                var (x,y) = (i % columns, i / columns);
+                var (x, y) = (i % columns, i / columns);
                 if (x + width > columns) continue;
-                var cells = (from dx in Enumerable.Range(x, width)
-                             from dy in Enumerable.Range(y, height)
-                             select (dx,dy)).ToArray();
-                if (cells.Any(used.Contains)) continue;
-                used.UnionWith(cells);
+                while (rows.Count < y + height) rows.Add(new bool[columns]);
+                bool available = true;
+                for (int row = y; row < y + height && available; row++)
+                    available = !rows[row].AsSpan(x, width).Contains(true);
+                if (!available) continue;
+                for (int row = y; row < y + height; row++)
+                    rows[row].AsSpan(x, width).Fill(true);
+                next[size] = i + width;
                 yield return new Cell(x, y, width, height);
                 break;
             }

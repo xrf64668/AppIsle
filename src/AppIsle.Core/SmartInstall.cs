@@ -23,9 +23,16 @@ public sealed record InstallTicket(Product Product, Installer Recipe, Payload Pa
         if(alreadyInstalled)throw new InvalidOperationException("本机已登记此软件。为保护现有安装，请通过原软件更新。");
         if(InstallPaths.Resolve(state,Product)!=Plan)
             throw new InvalidOperationException("目录规则或磁盘状态已变化，请重新确认安装位置。");
-        if(Plan.Path==null || Target.Length>220)
-            throw new InvalidOperationException("安装路径过长或无效，请选择较短的目录。");
         Recipe.Arguments(Target);
+        CheckFolder(Target);
+    }
+
+    public static void CheckFolder(string Target)
+    {
+        if(!Path.IsPathFullyQualified(Target) || Target.Length>220 || Target.Contains('%') || Target.Contains('"') ||
+            Target.Any(char.IsControl) || Path.GetDirectoryName(Target) is not { } parent ||
+            !InstallPaths.Target(parent,Path.GetFileName(Target)).Equals(Target,StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("安装路径过长或无效，请选择较短的本机目录。");
         if(!IsDirectPath(Path.GetDirectoryName(Target)!))
             throw new InvalidOperationException("上级目录不可用或包含链接，请选择实际文件夹。");
         var windows=Environment.GetFolderPath(Environment.SpecialFolder.Windows);
@@ -106,6 +113,7 @@ public static class SmartInstall
     // Record Windows evidence even when the installer failed. A return code alone is never proof of location.
     public static InstallRecord Inspect(InstallRecord task,IEnumerable<Entry> entries)
     {
+        if(task.PackageId!=null)return OnlineInstall.Inspect(task,entries);
         if(task.Status is not (InstallStatus.Verifying or InstallStatus.NeedsReview) ||
            InstallerCatalog.Find(task.ProductId) is not { } recipe || task.PlannedPath==null)return task;
         var matches=entries.Where(e=>InstallJournal.Identify(e)?.Folder==task.ProductId)

@@ -1,0 +1,180 @@
+using AppIsle.Core;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using System.Runtime.InteropServices;
+using Windows.Storage.Pickers;
+using static Microsoft.UI.Xaml.HorizontalAlignment;
+
+namespace AppIsle;
+
+public sealed partial class MainWindow
+{
+    CancellationTokenSource? transfer;
+    string transferTitle="";
+    TextBlock? transferLabel;
+
+    void RenderTransfer()
+    {
+        var current=transfer!;
+        transferLabel=TrimLine(Text(transferTitle,14,true,Blue));
+        var cancel=ButtonOf("取消",()=>{if(transfer==current)current.Cancel();},flat:true);
+        Bar.Children.Add(Pair(transferLabel,cancel));
+        Bar.Children.Add(new ProgressBar{IsIndeterminate=true});
+    }
+
+    async Task<bool> RefreshGit()
+    {
+        if(transfer!=null || SetupBusy || App.Smoke || App.TestUI)return false;
+        using var cancel=new CancellationTokenSource();
+        transfer=cancel;
+        transferTitle="正在查询 Git 官网";
+        RenderContent(false);
+        try
+        {
+            await GitWebsite.Refresh(cancel.Token);
+            Notify("Git 官网稳定版  "+GitWebsite.Latest!.Version+"  ·  "+ArchLabel);
+            return true;
+        }
+        catch(OperationCanceledException){Notify(cancel.IsCancellationRequested?"已取消查询。":"查询 Git 官网超时，请重试。");}
+        catch(Exception ex){Notify(ex is InvalidDataException?ex.Message:"未能核对 Git 官网的稳定版和摘要，请稍后再试。",true);}
+        finally {transfer=null;RenderContent(false);}
+        return false;
+    }
+
+    async Task SavePackage(Product item,PackageDetails? package=null)
+    {
+        if(App.Smoke || App.TestUI){Notify("测试窗口不下载软件。");return;}
+        if(SetupBusy || transfer!=null || updating){Notify("请等待当前任务完成。");return;}
+        try
+        {
+            if(package==null && item.Folder=="Git" && !await RefreshGit())return;
+            var payload=InstallerCatalog.Native(item.Folder)?.For(RuntimeInformation.OSArchitecture);
+            string title=package?.Hit.Name??item.Name;
+            string url=package?.Link?.AbsoluteUri??payload?.Url??throw new InvalidOperationException("安装包不可用。");
+            var body=new StackPanel{Spacing=9};
+            body.Children.Add(Text(title+"  ·  "+(package?.Hit.Version??InstallerCatalog.Native(item.Folder)?.Version)+"  ·  "+ArchLabel,16,true));
+            body.Children.Add(Text("下载地址",13,false,Muted));
+            var link=Text(url,13);link.IsTextSelectionEnabled=true;body.Children.Add(link);
+            body.Children.Add(Text("SHA-256  "+(package?.Digest??payload!.Sha256),12,false,Muted));
+            body.Children.Add(Text("请核对来源。校验通过后保存到你选择的文件夹，不会自动运行。",14));
+            if(!await Confirm("仅下载安装包",body,"选择保存目录"))return;
+            var picker=new FolderPicker();
+            WinRT.Interop.InitializeWithWindow.Initialize(picker,WinRT.Interop.WindowNative.GetWindowHandle(this));
+            picker.FileTypeFilter.Add("*");
+            var folder=await picker.PickSingleFolderAsync();
+            if(folder==null || transfer!=null || SetupBusy || updating)return;
+            using var cancel=new CancellationTokenSource();
+            transfer=cancel;
+            transferTitle="下载并校验  ·  "+title;
+            RenderContent(false);
+            try
+            {
+                string destination;
+                if(package!=null)
+                    destination=await OnlineCatalog.Download(package,folder.Path,cancel.Token);
+                else
+                {
+                    var recipe=InstallerCatalog.Native(item.Folder)!;
+                    var progress=new Progress<int>(percent=>
+                    {
+                        if(transfer==cancel && transferLabel!=null)transferLabel.Text=transferTitle+"  "+percent+"%";
+                    });
+                    using var file=await InstallerDownload.Prepare(recipe,payload!,progress,cancel.Token);
+                    destination=await InstallerDownload.Save(file.FileName,folder.Path,Path.GetFileName(url),payload!.Sha256,cancel.Token);
+                }
+                Notify("已核对 SHA-256，安装包已保存到 "+destination);
+            }
+            finally {transfer=null;RenderContent(false);}
+        }
+        catch(OperationCanceledException){Notify("下载已取消或超时。");}
+        catch(Exception ex){Notify("下载未完成。"+ex.Message,true);}
+    }
+
+    void PublisherSection(InstallPath path,InstallRecord? pending)
+    {
+        if(!sources.TryGetValue(plan.Folder,out var package))
+        {
+            var find=ButtonOf(Row(Glyph("\uE774",16,Blue),Text("查询官网安装包",14,true,Blue)),()=>_ = FindPublisher(plan));
+            find.HorizontalAlignment=Stretch;
+            Page.Children.Add(find);
+            return;
+        }
+        var body=new StackPanel{Spacing=10};
+        body.Children.Add(Pair(TrimLine(Text("WinGet  ·  "+package.Publisher,14,true)),Tag(package.Hit.Version,true)));
+        if(package.Link!=null)body.Children.Add(Text("下载来源  "+package.Link.IdnHost,13,false,Muted));
+        if(package.CanInstall)
+        {
+            string? block=null;
+            if(SetupBusy || transfer!=null || readOnly || !inventoryReady)block="请等待应用库或其他任务完成。";
+            else if(OnDevice(plan).Count>0)block="本机已有该软件，无法覆盖安装。";
+            else
+            {
+                try {OnlineInstall.Create(plan,package,path,pending);}
+                catch(Exception ex){block=ex.Message;}
+            }
+            body.Children.Add(Text(block??"由 WinGet 下载、校验并传入安装目录，结束后自动核实位置。",13,false,Muted));
+            var install=PrimaryAction("按目录安装",()=>_ = InstallOnline(plan,package),"\uE896");
+            install.IsEnabled=block==null;
+            body.Children.Add(install);
+        }
+        if(package.CanSave)body.Children.Add(ButtonOf("仅下载安装包",()=>_ = SavePackage(plan,package)));
+        Page.Children.Add(new Border{Child=body,Background=Surface,Padding=new(15),CornerRadius=new(15)});
+    }
+
+    async Task InstallOnline(Product item,PackageDetails package)
+    {
+        if(App.Smoke || App.TestUI || SetupBusy || updating || transfer!=null || savingPlan || readOnly)return;
+        var state=State;
+        var path=InstallPaths.Resolve(state,item);
+        var pending=state.InstallHistory.FirstOrDefault(r=>r.Status==InstallStatus.Pending && r.ProductId==item.Folder);
+        try
+        {
+            var job=OnlineInstall.Create(item,package,path,pending);
+            var body=new StackPanel{Spacing=9};
+            body.Children.Add(Text(package.Hit.Name+"  ·  "+package.Hit.Version,16,true));
+            body.Children.Add(Text(package.Hit.Id+"  ·  "+package.Publisher,13,false,Muted));
+            body.Children.Add(Text(path.Path!,15,true));
+            body.Children.Add(Text("主页  "+package.Homepage.IdnHost+"\n下载  "+package.Link!.IdnHost,13));
+            body.Children.Add(Text("SHA-256  "+package.Digest,12,false,Muted));
+            body.Children.Add(Text("将由 WinGet 安装此版本，可能请求管理员权限、修改 PATH 或文件关联。安装器可能忽略目录参数，完成后会核对位置。",14));
+            var license=new HyperlinkButton{Content="查看软件许可",Padding=new(0)};
+            license.Click+=(_,_)=>Try(()=>ShellLibrary.OpenSite(package.License!));
+            body.Children.Add(license);
+            if(!await Confirm("确认按目录安装",body,"同意并安装") || state!=State || plan!=item ||
+                updating || transfer!=null || SetupBusy || savingPlan)return;
+            using var busy=new CancellationTokenSource();
+            setupCancellation=busy;
+            try
+            {
+                var inventory=await ShellLibrary.OnSta(()=>InstalledApps.Enrich([]));
+                if(inventory.Any(a=>a.Install!=null && (OnlineInstall.Matches(package.Hit.Name,a.Install) ||
+                    InstallJournal.Identify(a)==item)))throw new InvalidOperationException("已找到本机安装，未执行覆盖或升级。");
+                if(state!=State || InstallPaths.Resolve(state,item)!=path)throw new InvalidOperationException("安装目录已变化，请重新确认。");
+                if(!SaveStage(job))return;
+                InstallRecord result;
+                try
+                {
+                    int exit=await OnlineCatalog.Install(package,path.Path!);
+                    job=job with {Status=InstallStatus.Verifying,ExitCode=exit,Message="正在核对系统安装位置。"};
+                    SaveStage(job);
+                    for(int pass=0;;pass++)
+                    {
+                        if(pass>0)await Task.Delay(1000);
+                        var installed=await ShellLibrary.OnSta(()=>InstalledApps.Enrich([]));
+                        result=OnlineInstall.Inspect(job,installed);
+                        if(exit!=0 || pass>=2 || result.Status!=InstallStatus.NeedsReview)break;
+                    }
+                }
+                catch(Exception ex)
+                {
+                    result=SmartInstall.End(job,job.ExitCode==null?InstallStatus.Failed:InstallStatus.NeedsReview,ex.Message);
+                }
+                if(state==State && SaveStage(result))Notify(result.Message!,result.Status!=InstallStatus.Verified);
+                else Notify("无法保存结果，请在 Windows 中检查安装位置。",true);
+                if(result.ExitCode!=null)_ = Scan();
+            }
+            finally {setupCancellation=null;runningJob=null;RenderContent(false);}
+        }
+        catch(Exception ex){Notify(ex.Message,true);}
+    }
+}

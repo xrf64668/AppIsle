@@ -1,0 +1,79 @@
+namespace AppIsle.Core;
+
+public static class OnlineInstall
+{
+    // An ID association is explicit. A textual match never substitutes for one of our installer recipes.
+    static readonly Dictionary<string,string> Ids=new()
+    {
+        ["Git"]="Git.Git", ["7-Zip"]="7zip.7zip", ["Python"]="Python.Python.3.14",
+        ["VSCode"]="Microsoft.VisualStudioCode", ["SumatraPDF"]="SumatraPDF.SumatraPDF",
+        ["Chrome"]="Google.Chrome", ["Edge"]="Microsoft.Edge", ["Firefox"]="Mozilla.Firefox",
+        ["Brave"]="Brave.Brave", ["Everything"]="voidtools.Everything", ["WeChat"]="Tencent.WeChat",
+        ["QQ"]="Tencent.QQ", ["VLC"]="VideoLAN.VLC", ["NodeJS"]="OpenJS.NodeJS.LTS",
+        ["PowerToys"]="Microsoft.PowerToys", ["PeaZip"]="Giorgiotani.Peazip", ["ShareX"]="ShareX.ShareX",
+        ["Notion"]="Notion.Notion", ["Steam"]="Valve.Steam", ["Obsidian"]="Obsidian.Obsidian",
+        ["PowerShell"]="Microsoft.PowerShell", ["GitHubDesktop"]="GitHub.GitHubDesktop",
+        ["LibreOffice"]="TheDocumentFoundation.LibreOffice", ["Go"]="GoLang.Go", ["Figma"]="Figma.Figma",
+        ["HandBrake"]="HandBrake.HandBrake", ["GIMP"]="GIMP.GIMP.3", ["OBS"]="OBSProject.OBSStudio",
+        ["Zotero"]="DigitalScholar.Zotero", ["Thunderbird"]="Mozilla.Thunderbird", ["Krita"]="KDE.Krita",
+        ["Audacity"]="Audacity.Audacity", ["Inkscape"]="Inkscape.Inkscape", ["Kdenlive"]="KDE.Kdenlive",
+        ["SublimeText"]="SublimeHQ.SublimeText.4", ["AndroidStudio"]="Google.AndroidStudio"
+    };
+
+    public static string? Id(Product product)=>Ids.GetValueOrDefault(product.Folder);
+    public static Product ProductFor(PackageDetails package)=>Catalog.All.FirstOrDefault(p=>Id(p)==package.Hit.Id)
+        ??package.ToProduct();
+
+    public static bool Matches(string name,Installation record)
+    {
+        var title=record.Name.Trim();
+        if(title.Equals(name,StringComparison.OrdinalIgnoreCase))return true;
+        if(!title.StartsWith(name+" ",StringComparison.OrdinalIgnoreCase))return false;
+        var suffix=title[(name.Length+1)..];
+        return System.Text.RegularExpressions.Regex.IsMatch(suffix,
+            @"^(?:(?:version |v)?\d+(?:\.\d+){0,5} ?)?(?:\((?:x64|x86|ARM64|64-bit|32-bit|User|System)\))?$",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    }
+
+    public static InstallRecord Create(Product product,PackageDetails package,InstallPath path,InstallRecord? pending)
+    {
+        if(!package.CanInstall || product.Folder!=ProductFor(package).Folder || InstallerCatalog.Find(product.Folder)!=null)
+            throw new InvalidOperationException("软件来源与安装规则不匹配。");
+        if(path.Path==null)throw new InvalidOperationException("请先设置有效的目标路径。");
+        if(pending!=null && (pending.ProductId!=product.Folder || pending.Status!=InstallStatus.Pending ||
+            !string.Equals(pending.PlannedPath,path.Path,StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidOperationException("请先处理原有安装计划。");
+        InstallTicket.CheckFolder(path.Path);
+        var task=InstallJournal.Create(product,path,[]);
+        return task with {Id=pending?.Id??task.Id,Created=pending?.Created??task.Created,
+            Status=InstallStatus.Installing,PackageId=package.Hit.Id,PackageName=package.Hit.Name,
+            InstallerVersion=package.Hit.Version,PackageHash=package.Digest,Platform=OnlineCatalog.ArchitectureName,
+            Publisher=package.Publisher,Message="WinGet 正在校验下载并按指定目录安装，请保持归屿打开。"};
+    }
+
+    public static InstallRecord Inspect(InstallRecord task,IEnumerable<Entry> entries)
+    {
+        if(task.Status is not (InstallStatus.Verifying or InstallStatus.NeedsReview) || task.PackageName==null)return task;
+        var matches=entries.Select(e=>e.Install).OfType<Installation>().Where(r=>Matches(task.PackageName,r))
+            .DistinctBy(r=>r.Id,StringComparer.OrdinalIgnoreCase).Take(2).ToList();
+        var record=matches.Count==1?matches[0]:null;
+        var next=task with {ActualPath=record?.Location,Version=record?.Version,Registered=record?.Installed,
+            Publisher=record?.Publisher??task.Publisher};
+        if(task.ExitCode is 1602 or 1223)return SmartInstall.End(next,InstallStatus.Cancelled,"已取消安装。");
+        if(task.ExitCode is not (0 or null))return SmartInstall.End(next,InstallStatus.Failed,
+            $"WinGet 未完成安装（0x{task.ExitCode:X8}），请检查是否已安装、需要许可或缺少依赖。");
+        if(next.PathMatches==false)return SmartInstall.End(next,InstallStatus.Mismatch,"系统登记位置与指定路径不同，未移动或删除文件。");
+        bool verified=false;
+        if(task.ExitCode==0 && next.PathMatches==true && InstallTicket.IsDirectPath(next.ActualPath!))
+        {
+            try
+            {
+                verified=new DirectoryInfo(next.ActualPath!).EnumerateFiles("*.exe").Any(f=>
+                    f.Length>0 && !f.Attributes.HasFlag(FileAttributes.ReparsePoint));
+            }
+            catch(Exception e) when(e is IOException or UnauthorizedAccessException){}
+        }
+        return verified ? SmartInstall.End(next,InstallStatus.Verified,"已核对系统安装位置和目录中的程序文件。") :
+            SmartInstall.End(next,InstallStatus.NeedsReview,"无法同时确认安装结果、登记位置和程序文件，请手动核对。");
+    }
+}

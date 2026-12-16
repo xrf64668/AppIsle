@@ -33,6 +33,8 @@ public sealed record Installer(string ProductId, string Version, string Executab
                 $"TargetDir=\"{target}\" DefaultJustForMeTargetDir=\"{target}\"",
             "VSCode" => "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /NOCLOSEAPPLICATIONS "+
                 $"/MERGETASKS=\"!addtopath,!associatewithfiles,!runcode,!desktopicon\" /DIR=\"{target}\"",
+            "Git" => "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /NOCLOSEAPPLICATIONS "+
+                $"/o:PathOption=BashOnly /DIR=\"{target}\"",
             _ => throw new NotSupportedException("此软件未适配智能安装。")
         };
     }
@@ -41,6 +43,11 @@ public sealed record Installer(string ProductId, string Version, string Executab
 public static class InstallerCatalog
 {
     public static IReadOnlyList<Installer> All { get; } = [
+        new("Git", "2.56.1.2", "git-bash.exe", "release-assets.githubusercontent.com",
+            new("https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/Git-2.56.1.2-64-bit.exe",
+                "4666C08263A3D9E2B2631CC27A4B4B4FAC67CE9815470B8FE10219DC09BD8B1F"),
+            new("https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/Git-2.56.1.2-arm64.exe",
+                "5FF5BB442AD5CFEAD030B4A3E490DC7E7D74B83F3A6B1ED85C8E66529C36CBFF")),
         new("7-Zip", "26.06", "7zFM.exe", "release-assets.githubusercontent.com",
             new("https://github.com/ip7z/7zip/releases/download/26.06/7z2606-x64.exe",
                 "9B697F65ECC2D9B0152F5EE96D72DDE522A7827690349D9307935DACF40F42EC"),
@@ -63,7 +70,8 @@ public static class InstallerCatalog
                 "8AE306AE0E8AD82C3EC6EAA6A7C8DE17651358CF237838A70B12F360952212B3"))
     ];
 
-    public static Installer? Find(string productId) => All.FirstOrDefault(i=>i.ProductId==productId);
+    public static Installer? Find(string productId) => productId=="Git" && GitWebsite.Latest is { } git
+        ? git : All.FirstOrDefault(i=>i.ProductId==productId);
     public static Installer? Native(string productId) =>
         Find(productId) is { } item && item.For(RuntimeInformation.OSArchitecture)!=null ? item : null;
 }

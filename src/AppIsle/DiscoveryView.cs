@@ -16,7 +16,9 @@ public sealed partial class MainWindow
     Dictionary<string, List<Entry>> installedByProduct = [];
     bool inventoryReady;
 
-    List<Entry> OnDevice(Product product) => installedByProduct.GetValueOrDefault(product.Folder) ?? [];
+    List<Entry> OnDevice(Product product) => product.Folder.StartsWith("WinGet.") ?
+        model.Apps.Where(a=>a.Install!=null && OnlineInstall.Matches(product.Name,a.Install)).ToList() :
+        installedByProduct.GetValueOrDefault(product.Folder) ?? [];
     List<Installation> CurrentInstalls(Product product) => OnDevice(product)
         .Select(a=>a.Install!).DistinctBy(i=>i.Id, StringComparer.OrdinalIgnoreCase).ToList();
 
@@ -27,6 +29,8 @@ public sealed partial class MainWindow
             .ToDictionary(g=>g.Key,g=>g.Select(pair=>pair.App).ToList());
         inventoryReady=true;
         var next = State.InstallHistory.Select(r=>r.InProgress && r.Id!=runningJob?.Id ? SmartInstall.Interrupted(r,apps) :
+            r.Status==InstallStatus.Pending && r.PackageName!=null
+                ? InstallJournal.Review(r,apps.Select(e=>e.Install).OfType<Installation>()) :
             r.Status==InstallStatus.Pending && Catalog.ById(r.ProductId) is { } item
                 ? InstallJournal.Review(r,CurrentInstalls(item)) : r).ToList();
         int changed=next.Zip(State.InstallHistory).Count(pair=>pair.First!=pair.Second);
@@ -121,9 +125,9 @@ public sealed partial class MainWindow
     void OpenProduct(Product product)
     {
         if(App.Smoke) throw new InvalidOperationException("测试模式不打开网页。");
-        // Resolve the current built-in link again. Never open a URL from a saved record or search string.
-        var source=Catalog.ById(product.Folder) ?? throw new InvalidOperationException("此软件已不在清单中。");
-        ShellLibrary.OpenSite(source.Site);
+        if(Catalog.ById(product.Folder) is { } source)ShellLibrary.OpenSite(source.Site);
+        else if(sources.TryGetValue(product.Folder,out var info))ShellLibrary.OpenSite(info.Homepage);
+        else throw new InvalidOperationException("请重新查询项目主页。");
     }
 
     List<Product> CatalogResults() => Catalog.Search(Query,catalogCategory).Where(p=>catalogScope switch
@@ -136,6 +140,7 @@ public sealed partial class MainWindow
 
     void RenderCatalog()
     {
+        if(onlineQuery!=null && onlineQuery==Query){RenderOnline();return;}
         var results=CatalogResults();
         if(focusedProduct==null || !results.Contains(focusedProduct))focusedProduct=results.FirstOrDefault();
         var tabs=Tabs(["全部软件","已收藏","本机已有","智能安装"],catalogScope,value=>
@@ -169,11 +174,12 @@ public sealed partial class MainWindow
             empty.Children.Add(Glyph("\uE721",32,Muted));
             empty.Children.Add(Text(catalogScope==1 && State.SavedProducts.Count==0 ?
                 "还没有收藏软件":"没有匹配的软件",18,true));
+            if(Query.Length>0)empty.Children.Add(PrimaryAction("联网搜索官网",()=>_ = SearchWeb(),"\uE774"));
             var reset=ButtonOf("查看全部软件",()=>{catalogCategory=null;catalogScope=0;Search.Text="";RenderContent(true);});
             reset.HorizontalAlignment=Center;empty.Children.Add(reset);
             Page.Children.Add(empty);
-            Panel.Children.Add(Text("试试按用途搜索",17,true));
-            Panel.Children.Add(Text("这里仅展示内置清单中的发布者页面。可尝试搜索「聊天」「录屏」或「解压文件」。",14,false,Muted));
+            Panel.Children.Add(Text("找不到软件？",17,true));
+            Panel.Children.Add(Text("输入软件名后按 Enter，通过 WinGet 查询更多项目主页与下载链接。",14,false,Muted));
         }
         else
         {
@@ -220,7 +226,7 @@ public sealed partial class MainWindow
     void SourceCard(Product product)
     {
         var stack=new StackPanel{Spacing=6};
-        stack.Children.Add(Row(Glyph("\uE774",15,Blue),Text("开发者官网",13,true)));
+        stack.Children.Add(Row(Glyph("\uE774",15,Blue),Text(product.Folder.StartsWith("WinGet.")?"项目主页 · WinGet":"开发者官网",13,true)));
         var link=Text(product.Site.Host,14,false,Blue);
         link.IsTextSelectionEnabled=true;
         stack.Children.Add(Pair(link,IconButton("\uE8C8","复制官网链接",()=>Copy(product.Site.AbsoluteUri))));
@@ -249,6 +255,7 @@ public sealed partial class MainWindow
         Panel.Children.Add(Pair(install,favorite));
         Panel.Children.Add(Rule());
         SourceCard(product);
+        DetailAction("\uE774","查询官网安装包",()=>_ = FindPublisher(product));
         var local=OnDevice(product).FirstOrDefault();
         if(local!=null)
         {

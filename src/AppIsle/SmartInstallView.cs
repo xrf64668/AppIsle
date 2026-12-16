@@ -19,9 +19,10 @@ public sealed partial class MainWindow
 
     void SmartSection(InstallPath path,InstallRecord? pending)
     {
-        if(InstallerCatalog.Native(plan.Folder) is not { } recipe)return;
+        if(InstallerCatalog.Native(plan.Folder) is not { } recipe){PublisherSection(path,pending);return;}
         var body=new StackPanel{Spacing=9};
-        var heading=Row(Glyph("\uE72E",16,Blue),Text("智能安装",16,true));
+        bool git=plan.Folder=="Git";
+        var heading=Row(Glyph("\uE72E",16,Blue),Text(git?"官网下载与安装":"智能安装",16,true));
         body.Children.Add(Pair(heading,Tag(recipe.Version+"  ·  "+ArchLabel,true)));
         string? block=null;
         if(SetupBusy)block="正在处理安装任务，请完成后再试。";
@@ -37,8 +38,8 @@ public sealed partial class MainWindow
         body.Children.Add(Text(block??recipe.Scope+"  ·  下载官方包，校验后安装并核对实际位置",13,false,Muted));
         if(block==null)
         {
-            var install=PrimaryAction("锁定路径并安装",()=>_ = BeginSmart(),"\uE896");
-            install.IsEnabled=inventoryReady && !savingPlan && !readOnly;
+            var install=PrimaryAction(git?"查官网并按目录安装":"锁定路径并安装",()=>_ = BeginSmart(),"\uE896");
+            install.IsEnabled=inventoryReady && !savingPlan && !readOnly && transfer==null;
             body.Children.Add(install);
         }
         else if(runningJob!=null)
@@ -48,6 +49,15 @@ public sealed partial class MainWindow
         }
         else if(path.Path==null && OnDevice(plan).Count==0)
             body.Children.Add(ButtonOf("设置目录规则",()=>ChangeInstallTab(1)));
+        var download=ButtonOf("仅下载安装包",()=>_ = SavePackage(plan),flat:true);
+        download.Foreground=Blue;download.IsEnabled=transfer==null && !SetupBusy;
+        if(git)
+        {
+            var refresh=ButtonOf(GitWebsite.Latest==null?"查询官网版本":"刷新官网版本",()=>_ = RefreshGit(),flat:true);
+            refresh.Foreground=Blue;refresh.IsEnabled=download.IsEnabled;
+            body.Children.Add(Row(download,refresh));
+        }
+        else body.Children.Add(download);
         Page.Children.Add(new Border{Child=body,Background=Ink("4596F8",Dark?(byte)34:(byte)19),
             CornerRadius=new(15),Padding=new(16,13,16,15)});
     }
@@ -67,13 +77,14 @@ public sealed partial class MainWindow
         hash.IsTextSelectionEnabled=true;
         body.Children.Add(hash);
         body.Children.Add(Text("校验通过后将自动运行官方安装器。主程序按指定路径安装，配置、快捷方式和缓存仍可能保存在其他目录。",14));
-        if(recipe.ProductId is "VSCode" or "Python")
+        if(recipe.ProductId is "VSCode" or "Python" or "Git")
             body.Children.Add(Text("本次不会要求安装器将软件加入 PATH。",13,false,Muted));
         body.Children.Add(Text("请先阅读并同意软件许可条款。下载安装后会自动核对位置并保存记录。",13,false,Muted));
         var license=new HyperlinkButton{Content="查看许可条款",Padding=new(0)};
         var address=recipe.ProductId switch
         {
             "7-Zip"=>"https://www.7-zip.org/license.txt",
+            "Git"=>"https://github.com/git-for-windows/build-extra/blob/HEAD/LICENSE.txt",
             "Python"=>"https://docs.python.org/3.14/license.html",
             "VSCode"=>"https://code.visualstudio.com/license",
             _=>"https://github.com/sumatrapdfreader/sumatrapdf/blob/master/COPYING"
@@ -128,11 +139,13 @@ public sealed partial class MainWindow
 
     async Task BeginSmart()
     {
-        if(SetupBusy || savingPlan || readOnly || !inventoryReady)return;
+        if(SetupBusy || transfer!=null || savingPlan || readOnly || !inventoryReady)return;
         if(App.Smoke || App.TestUI){Notify("测试模式不执行安装。");return;}
         if(updating){Notify("请等待归屿检查更新完成。");return;}
         var state=State;
         var item=plan;
+        if(item.Folder=="Git" && (!await RefreshGit() || item!=plan || state!=State ||
+            CurrentPage!="安装管理" || installTab!=0))return;
         try
         {
             var ticket=InstallTicket.Create(item,State,RuntimeInformation.OSArchitecture);

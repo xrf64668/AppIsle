@@ -42,7 +42,31 @@ public sealed class InstallerDownload : IDisposable
     {
         var actual=await SHA256.HashDataAsync(input,token).ConfigureAwait(false);
         if(!CryptographicOperations.FixedTimeEquals(actual,Convert.FromHexString(digest)))
-            throw new InvalidDataException("安装包的 SHA-256 与内置清单不一致，已阻止运行。");
+            throw new InvalidDataException("安装包的 SHA-256 与预期值不一致，已阻止运行。");
+    }
+
+    public static async Task<string> Save(string source,string folder,string name,string digest,CancellationToken token)
+    {
+        var destination=InstallPaths.Target(folder,name);
+        string temp=Path.Combine(folder,".AppIsle-"+Guid.NewGuid().ToString("N")+".partial");
+        bool created=false;
+        try
+        {
+            await using(var input=new FileStream(source,FileMode.Open,FileAccess.Read,FileShare.Read,81920,true))
+            await using(var output=new FileStream(temp,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None,81920,true))
+            {
+                created=true;
+                await input.CopyToAsync(output,token).ConfigureAwait(false);
+                output.Position=0;
+                await Verify(output,digest,token).ConfigureAwait(false);
+            }
+            if(OperatingSystem.IsWindows())
+                await File.WriteAllTextAsync(temp+":Zone.Identifier","[ZoneTransfer]\r\nZoneId=3\r\n",token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            File.Move(temp,destination,overwrite:false);
+            return destination;
+        }
+        finally {if(created && File.Exists(temp))File.Delete(temp);}
     }
 
     static async Task Fetch(Installer recipe, Payload payload,string file,IProgress<int>? progress,CancellationToken token)
@@ -52,7 +76,7 @@ public sealed class InstallerDownload : IDisposable
         {
             if(!recipe.Allows(uri,payload))throw new InvalidDataException("安装包跳转到了未授权的下载站点。");
             using var request=new HttpRequestMessage(HttpMethod.Get,uri);
-            request.Headers.UserAgent.ParseAdd("AppIsle/0.4");
+            request.Headers.UserAgent.ParseAdd("AppIsle/0.5");
             using var response=await Client.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,token).ConfigureAwait(false);
             if(response.StatusCode is HttpStatusCode.Redirect or HttpStatusCode.MovedPermanently or
                 HttpStatusCode.RedirectMethod or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect)

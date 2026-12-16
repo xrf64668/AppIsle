@@ -3,6 +3,7 @@ namespace AppIsle.Core;
 public sealed record Product(string Name, string Terms, string Group, string Url, string Folder, params string[] Aliases)
 {
     public Uri Site { get; } = new(Url);
+    public string DirectoryName => Folder.StartsWith("WinGet.",StringComparison.Ordinal) ? Folder.Split('.')[^1] : Folder;
     public string Category => Folder switch
     {
         "WeChat" or "QQ" or "Teams" or "TencentMeeting" or "Feishu" or "DingTalk" or "Thunderbird" => "沟通协作",
@@ -54,7 +55,7 @@ public static class Catalog
         new("Google Chrome","谷歌浏览器 上网","办公学习","https://www.google.com/chrome/","Chrome","Chrome"),
         new("Firefox","火狐浏览器 上网","办公学习","https://www.firefox.com/","Firefox","Mozilla Firefox"),
         new("Visual Studio Code","写代码 编程 编辑器","开发工具","https://code.visualstudio.com/download","VSCode","VS Code","VSCode","Microsoft Visual Studio Code"),
-        new("Git","版本控制 代码管理","开发工具","https://git-scm.com/downloads/win","Git","Git Bash","Git GUI","Git CMD"),
+        new("Git","版本控制 代码管理","开发工具","https://gitforwindows.org/","Git","Git Bash","Git GUI","Git CMD","Git for Windows"),
         new("Python","脚本 编程","开发工具","https://www.python.org/downloads/windows/","Python"),
         new("Node.js","JavaScript 开发 运行环境","开发工具","https://nodejs.org/en/download","NodeJS"),
         new("PowerToys","窗口布局 效率工具","开发工具","https://learn.microsoft.com/windows/powertoys/","PowerToys","Microsoft PowerToys"),

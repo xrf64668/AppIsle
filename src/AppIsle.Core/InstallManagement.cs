@@ -42,7 +42,7 @@ public static class InstallPaths
     {
         state.ProductRules.TryGetValue(item.Folder,out var custom);
         state.CategoryRoots.TryGetValue(item.Category,out var category);
-        var name = custom?.DirectoryName ?? item.Folder;
+        var name = custom?.DirectoryName ?? item.DirectoryName;
         string root = custom?.Root ?? category ?? state.InstallRoot;
         string rule = custom?.Root != null ? "软件专属目录" : category != null ? item.Category + "分类目录" : "默认目录";
         if (custom is { Root:null }) rule += " · 自定义名称";
@@ -69,7 +69,7 @@ public sealed record InstallRecord(
     InstallStatus Status = InstallStatus.Pending, DateTimeOffset? Finished = null,
     string? ActualPath = null, string? Version = null, DateOnly? Registered = null, string? Publisher = null,
     string? InstallerVersion = null, string? PackageHash = null, string? Platform = null,
-    int? ExitCode = null, string? Message = null)
+    int? ExitCode = null, string? Message = null, string? PackageId = null, string? PackageName = null)
 {
     [JsonIgnore]
     public bool InProgress => Status is InstallStatus.Downloading or InstallStatus.Installing or InstallStatus.Verifying;
@@ -125,10 +125,11 @@ public static class InstallJournal
     public static InstallRecord Create(Product item, InstallPath? plan, IEnumerable<Installation> installed)
     {
         if (plan != null && plan.Path == null) throw new InvalidOperationException("请先修正目录规则。");
-        var before = installed.Where(i=>Identify(i)?.Folder==item.Folder)
+        var packageId=item.Folder.StartsWith("WinGet.",StringComparison.Ordinal)?item.Folder["WinGet.".Length..]:null;
+        var before = installed.Where(i=>packageId==null?Identify(i)?.Folder==item.Folder:OnlineInstall.Matches(item.Name,i))
             .DistinctBy(i=>i.Id,StringComparer.OrdinalIgnoreCase).Select(i=>new InstallBaseline(i.Id,i.Version)).ToArray();
         return new(Guid.NewGuid(),item.Folder,item.Name,item.Site.Host,DateTimeOffset.Now,
-            plan?.Path,plan?.Rule ?? "由安装程序决定",before);
+            plan?.Path,plan?.Rule ?? "由安装程序决定",before,PackageId:packageId,PackageName:packageId==null?null:item.Name);
     }
 
     public static InstallRecord Review(InstallRecord record, IEnumerable<Installation> current)
@@ -136,7 +137,8 @@ public static class InstallJournal
         if (record.Status != InstallStatus.Pending) return record;
         var changed = current.Where(info =>
         {
-            if (Identify(info)?.Folder != record.ProductId) return false;
+            if (record.PackageName is { } name ? !OnlineInstall.Matches(name,info) : Identify(info)?.Folder != record.ProductId)
+                return false;
             var old = record.Before.FirstOrDefault(i=>i.Id.Equals(info.Id,StringComparison.OrdinalIgnoreCase));
             return old == null || !string.IsNullOrWhiteSpace(old.Version) && !string.IsNullOrWhiteSpace(info.Version)
                 && old.Version != info.Version;

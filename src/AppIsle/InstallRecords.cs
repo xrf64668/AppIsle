@@ -21,7 +21,7 @@ public sealed partial class MainWindow
 
     async Task StartPlan(bool open)
     {
-        if(savingPlan || SetupBusy || !inventoryReady)return;
+        if(savingPlan || SetupBusy || transfer!=null || !inventoryReady)return;
         if(readOnly) {Notify("当前无法保存计划，请重新打开归屿。",true);return;}
         var item=plan;
         var state=State;
@@ -159,6 +159,7 @@ public sealed partial class MainWindow
         if(record.InstallerVersion!=null)
         {
             Panel.Children.Add(Text($"智能安装  ·  {record.InstallerVersion}  ·  {record.Platform}",13,false,Muted));
+            if(record.PackageId!=null)Panel.Children.Add(Text("WinGet  ·  "+record.PackageId,13,false,Muted));
             if(record.Message!=null)Panel.Children.Add(Text(record.Message,14));
             if(record.InProgress)ActiveActions(record);
         }
@@ -176,6 +177,8 @@ public sealed partial class MainWindow
             Panel.Children.Add(Text("安装完成后，核对是否新增了安装记录或版本发生变化。便携软件可手动确认。",13,false,Muted));
             Panel.Children.Add(PrimaryAction("重新核对",()=>_ = Scan(),"\uE72C"));
             if(product!=null)DetailAction("\uE8A7","前往官网",()=>OpenProduct(product));
+            else if(record.PackageId is { } id && OnlineCatalog.IsId(id))
+                DetailAction("\uE774","重新查询软件",()=>_ = FindPackage(id,id));
             DetailAction("\uE73E","手动确认安装",()=>_ = ConfirmInstallation(record));
             DetailAction("\uE711","取消计划",()=>_ = RemoveRecord(record,true));
         }
@@ -196,6 +199,8 @@ public sealed partial class MainWindow
             if(record.ExitCode!=null)Panel.Children.Add(Text("安装器退出码  "+record.ExitCode,13,false,Muted));
             if(record.PackageHash!=null)DetailAction("\uE8C8","复制安装包 SHA-256",()=>Copy(record.PackageHash));
             if(product!=null)DetailAction("\uE896","重新规划",()=>PlanFor(product));
+            else if(record.PackageId is { } id && OnlineCatalog.IsId(id))
+                DetailAction("\uE774","重新查询软件",()=>_ = FindPackage(id,id));
         }
         Panel.Children.Add(Rule());
         DetailAction("\uE74D","删除这条记录",()=>_ = RemoveRecord(record,false));

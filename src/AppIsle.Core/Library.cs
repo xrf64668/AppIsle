@@ -97,6 +97,7 @@ public sealed class Preferences
     public string InstallRoot { get; set; } = "";
     public Dictionary<string,string> CategoryRoots { get; set; } = [];
     public Dictionary<string,ProductRule> ProductRules { get; set; } = [];
+    public Dictionary<string,string> PackageCategories { get; set; } = [];
     public List<InstallRecord> InstallHistory { get; set; } = [];
     public HashSet<string> SavedProducts { get; set; } = [];
     public string Theme { get; set; } = "浅色";

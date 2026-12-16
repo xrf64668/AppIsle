@@ -88,9 +88,19 @@ public sealed partial class MainWindow : Window
         Search.TextChanged += (_,_) =>
         {
             if (!ready) return;
-            if (CurrentPage=="找软件") focusedProduct=null;
+            if (CurrentPage=="找软件")
+            {
+                focusedProduct=null;
+                if(onlineQuery!=Query)ResetLookup();
+            }
             selection.Clear();
             RenderContent(true);
+        };
+        Search.KeyDown+=(_,args)=>
+        {
+            if(CurrentPage!="找软件" || args.Key!=VirtualKey.Enter)return;
+            args.Handled=true;
+            _=SearchWeb();
         };
         SetupLibraryInput();
         BindKey(VirtualKey.K, VirtualKeyModifiers.Control, () =>
@@ -111,9 +121,10 @@ public sealed partial class MainWindow : Window
         {
             if (e.WindowActivationState == WindowActivationState.Deactivated) tileDrag?.Cancel();
         };
-        Closed += (_, _) => tileDrag?.Detach();
+        Closed += (_, _) => {tileDrag?.Detach();lookup?.Cancel();};
         AppWindow.Closing += (_,args)=>
         {
+            if(transfer!=null){args.Cancel=true;transfer.Cancel();Notify("正在取消下载，请稍后关闭。");return;}
             if(!SetupBusy)return;
             args.Cancel=true;
             if(runningJob!=null){Navigate("安装管理");ShowRecord(runningJob);}
@@ -347,9 +358,11 @@ public sealed partial class MainWindow : Window
         libraryQuery = State.View==2 ? new() : previous ?? new();
         if (name=="找软件" && previous==null)
         {
+            ResetLookup();
             catalogCategory=null;
             catalogScope=0;
         }
+        if(name!="找软件" && lookup!=null)ResetLookup();
         model.PageName = name;
         Search.Text = search;
         Render();
@@ -412,7 +425,13 @@ public sealed partial class MainWindow : Window
         Search.Width = CurrentPage=="找软件" ? Math.Min(330, Root.ActualWidth*.30) : Root.ActualWidth < 1040 ? 146 : 198;
         SearchBox.Visibility = CurrentPage is "设置" or "安装管理" ? Visibility.Collapsed : Visibility.Visible;
         Search.PlaceholderText = CurrentPage switch {
-            "找软件"=>"搜索名称、用途或官网域名","目录整理"=>"搜索目录","环境变量"=>"搜索 PATH",_=>"搜索应用"};
+            "找软件"=>"软件名称 · Enter 搜官网","目录整理"=>"搜索目录","环境变量"=>"搜索 PATH",_=>"搜索应用"};
+        if(CurrentPage=="找软件")
+        {
+            var online=ButtonOf(Row(Glyph("\uE774",15,Blue),Text("搜官网",14,true,Blue)),()=>_ = SearchWeb(),"搜官网 · Enter",flat:true);
+            online.Background=Ink("388BED",26);online.CornerRadius=new(16);
+            Tools.Children.Add(online);
+        }
         if (IsLibrary)
         {
             if (IsGroup && CurrentPage != "未分组")
@@ -448,6 +467,7 @@ public sealed partial class MainWindow : Window
         tileDrag = null;
         iconHosts.Clear();
         Page.Children.Clear(); Panel.Children.Clear(); Bar.Children.Clear();
+        if(transfer!=null)RenderTransfer();
         Foot.Text = "";
         if (top) Viewer.ChangeView(null,0,null,true);
         if (!IsLibrary) DetailViewer.ChangeView(null,0,null,true);

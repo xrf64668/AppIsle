@@ -131,6 +131,28 @@ public sealed partial class MainWindow
             if(CatalogResults().Count!=InstallerCatalog.All.Count)throw new InvalidOperationException("Installer filter failed");
             await Capture("smart");
             catalogScope=0;
+            if(Environment.GetCommandLineArgs().Contains("--check-online"))
+            {
+                State.InstallRoot=Environment.GetEnvironmentVariable("APPISLE_TEST_ROOT")??App.DataPath;
+                await FindPublisher(Catalog.ById("Git")!);
+                if(selectedPackage?.Hit.Id!="Git.Git")throw new InvalidOperationException("Git lookup failed: "+lookupError);
+                await GitWebsite.Refresh(default);
+                PlanFor(OnlineInstall.ProductFor(selectedPackage));
+                await Capture("git-plan");
+                Navigate("找软件");
+                Search.Text="WizTree";
+                await Task.Delay(250);
+                await SearchWeb();
+                if(hits.All(h=>h.Id!="AntibodySoftware.WizTree"))throw new InvalidOperationException("Online search failed: "+lookupError);
+                await SelectHit("AntibodySoftware.WizTree");
+                if(selectedPackage is not { CanInstall:true })throw new InvalidOperationException("Package lookup failed: "+lookupError);
+                await Capture("online");
+                PlanFor(OnlineInstall.ProductFor(selectedPackage));
+                if(!InstallPaths.Resolve(State,plan).Path!.EndsWith("WizTree"))throw new InvalidOperationException("WinGet folder failed");
+                await Capture("online-plan");
+                State.InstallRoot="";
+                Navigate("找软件");
+            }
             Search.Text="Python";
             await Capture("python");
             if(focusedProduct?.Folder!="Python")throw new InvalidOperationException("Selection failed");

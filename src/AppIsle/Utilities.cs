@@ -143,7 +143,7 @@ public sealed partial class MainWindow
 
     async Task CheckUpdates(bool manual)
     {
-        if(SetupBusy){if(manual)Notify("安装任务完成后可更新归屿。");return;}
+        if(SetupBusy || transfer!=null){if(manual)Notify("任务完成后可更新归屿。");return;}
         if(App.TestUI || App.Smoke) { Notify("测试模式已停用在线更新。"); return; }
         if(updating){if(manual)Notify("正在检查更新…");return;}
         updating=true;

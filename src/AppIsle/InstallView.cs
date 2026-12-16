@@ -15,7 +15,7 @@ public sealed partial class MainWindow
 
     void PlanFor(Product product,int tab=0)
     {
-        plan=product;
+        plan=WithPackageCategory(product);
         installTab=tab;
         Navigate("安装管理");
     }
@@ -62,9 +62,18 @@ public sealed partial class MainWindow
             if(InstallerCatalog.Native(plan.Folder) is { } supported)
             {
                 Panel.Children.Add(Text("智能安装助手",15,true));
+                var payload=supported.For(System.Runtime.InteropServices.RuntimeInformation.OSArchitecture)!;
+                Panel.Children.Add(Text("安装包来源  ·  "+new Uri(payload.Url).IdnHost,13,false,Muted));
+                DetailAction("\uE8C8","复制下载链接",()=>Copy(payload.Url),payload.Url);
                 Panel.Children.Add(Text("确认后下载指定版本，核对 SHA-256，通过安装器参数锁定主程序目录。",13,false,Muted));
+                if(plan.Folder=="Git")Panel.Children.Add(Text("使用 Git Bash，不要求安装器修改 PATH。",13,false,Muted));
                 Panel.Children.Add(Text(supported.Scope+"。配置、缓存与系统组件可能存放在其他位置。",13,false,Muted));
                 Panel.Children.Add(Text("若位置不同，归屿会保留实际路径并提醒你，不自动搬动文件。",13,false,Muted));
+            }
+            else if(sources.TryGetValue(plan.Folder,out var package) && package.CanInstall)
+            {
+                Panel.Children.Add(Text("按目录安装",15,true));
+                Panel.Children.Add(Text("使用 Microsoft WinGet 的 Inno Setup 目录参数，安装器可能有自己的限制。安装后请查看核对结果。",13,false,Muted));
             }
             else
             {
@@ -85,10 +94,36 @@ public sealed partial class MainWindow
     void RenderPlan(InstallPath path)
     {
         PlanSection("选择软件");
-        var productBox=Choice(Catalog.All.Select(p=>p.Name).Order(StringComparer.CurrentCultureIgnoreCase),
-            plan.Name,name=>{plan=Catalog.All.First(p=>p.Name==name);RenderContent(false);},"计划安装的软件");
+        var labels=Catalog.All.ToDictionary(p=>p.Name,p=>p);
+        string current=plan.Name;
+        if(Catalog.ById(plan.Folder)==null)
+        {
+            current=plan.Name+"  ·  "+plan.Folder.Replace("WinGet.","",StringComparison.Ordinal);
+            labels[current]=plan;
+        }
+        var productBox=Choice(labels.Keys.Order(StringComparer.CurrentCultureIgnoreCase),
+            current,name=>{plan=labels[name];RenderContent(false);},"计划安装的软件");
         var chooser=ButtonOf("去找软件",()=>Navigate("找软件"),flat:true);chooser.Foreground=Blue;
         Page.Children.Add(Pair(productBox,chooser));
+        if(Catalog.ById(plan.Folder)==null)
+        {
+            const string fallback="使用默认目录";
+            var category=Choice(Catalog.Categories.Prepend(fallback),plan.Group=="其他"?fallback:plan.Group,name=>
+            {
+                var key=plan.Folder;
+                var previous=State.PackageCategories.GetValueOrDefault(key);
+                if(name==fallback)State.PackageCategories.Remove(key);
+                else State.PackageCategories[key]=name;
+                if(!Save())
+                {
+                    if(previous==null)State.PackageCategories.Remove(key);else State.PackageCategories[key]=previous;
+                }
+                plan=WithPackageCategory(plan);
+                RenderContent(false);
+            },"选择软件分类");
+            category.IsEnabled=!SetupBusy && !readOnly;
+            Page.Children.Add(Leading(Text("安装分类",14,false,Muted),category));
+        }
         PlanSection("建议安装位置");
         var preview=new StackPanel{Spacing=11};
         var heading=Row(Glyph("\uE8B7",18,Blue),Text(path.Path==null?"安装目录":path.Rule,14,true));
@@ -125,9 +160,10 @@ public sealed partial class MainWindow
         {
             PlanSection("手动安装");
             Page.Children.Add(Text("保存时记录当前版本和建议路径。打开官网后仍需自行下载和安装。",14,false,Muted));
-            var both=ButtonOf("保存并去官网",()=>_ = StartPlan(true),primary:InstallerCatalog.Native(plan.Folder)==null);
+            var both=ButtonOf("保存并去官网",()=>_ = StartPlan(true),primary:InstallerCatalog.Native(plan.Folder)==null &&
+                sources.GetValueOrDefault(plan.Folder)?.CanInstall!=true);
             var save=ButtonOf("只保存计划",()=>_ = StartPlan(false));
-            both.IsEnabled=save.IsEnabled=inventoryReady && !SetupBusy && (unset || path.Path!=null);
+            both.IsEnabled=save.IsEnabled=inventoryReady && !SetupBusy && transfer==null && (unset || path.Path!=null);
             if(LibraryWidth>415) Page.Children.Add(Row(both,save));
             else {Page.Children.Add(both);Page.Children.Add(save);}
         }
@@ -151,10 +187,16 @@ public sealed partial class MainWindow
         var add=ButtonOf(Row(Glyph("\uE710",15,Blue),Text("选择软件并添加规则",14)),()=>_ = AddRule(),flat:true);
         AutomationProperties.SetName(add,"选择软件并添加规则");
         Page.Children.Add(add);
-        foreach(var item in Catalog.All.Where(p=>State.ProductRules.ContainsKey(p.Folder)))
+        foreach(var item in Catalog.All.Concat(sources.Values.Select(OnlineInstall.ProductFor).Select(WithPackageCategory))
+            .DistinctBy(p=>p.Folder).Where(p=>State.ProductRules.ContainsKey(p.Folder)))
         {
             var path=InstallPaths.Resolve(State,item);
             RuleRow(item.Name,path.Path??path.Error!,()=>_ = EditRule(item),"\uECAA");
+        }
+        foreach(var key in State.ProductRules.Keys.Where(k=>k.StartsWith("WinGet.") && !sources.ContainsKey(k)))
+        {
+            var id=key["WinGet.".Length..];
+            if(OnlineCatalog.IsId(id))RuleRow(id,"重新查询后编辑目录",()=>_ = FindPackage(id,id),"\uE774");
         }
         Foot.Text="规则只影响新计划，已保存的记录和现有文件保持原样";
     }
@@ -208,7 +250,7 @@ public sealed partial class MainWindow
         AutomationProperties.SetName(root,"安装根目录");
         body.Children.Add(Text("安装根目录",14,true));
         body.Children.Add(Pair(root,ButtonOf("浏览…",()=>_ = BrowseInto(root))));
-        var leaf=new TextBox{ Header="子文件夹名",Text=oldProduct?.DirectoryName??product?.Folder??"",MaxLength=255 };
+        var leaf=new TextBox{ Header="子文件夹名",Text=oldProduct?.DirectoryName??product?.DirectoryName??"",MaxLength=255 };
         if(product!=null)body.Children.Add(leaf);
         body.Children.Add(Text(product==null?"每款软件会在此目录下规划独立的子文件夹。":
             "只修改子文件夹名时，根目录会沿用上级规则。",13,false,Muted));
@@ -230,7 +272,7 @@ public sealed partial class MainWindow
             error.Text="";
             string parent=product!=null && string.IsNullOrWhiteSpace(root.Text)?Inherit():root.Text.Trim();
             preview.Text=parent.Length==0?"请选择根目录":parent.TrimEnd('\\','/')+Path.DirectorySeparatorChar+
-                (product==null?sample.Folder:leaf.Text);
+                (product==null?sample.DirectoryName:leaf.Text);
             dialog.IsPrimaryButtonEnabled=parent.Length>0 && (product==null || !string.IsNullOrWhiteSpace(leaf.Text));
         }
         root.TextChanged+=(_,_)=>PreviewPath();
@@ -240,7 +282,7 @@ public sealed partial class MainWindow
             try
             {
                 validated=ValidRoot();
-                InstallPaths.Target(validated??Inherit(),product==null?sample.Folder:leaf.Text);
+                InstallPaths.Target(validated??Inherit(),product==null?sample.DirectoryName:leaf.Text);
             }
             catch(Exception ex) { args.Cancel=true;error.Text=ex.Message; }
         };

@@ -1,6 +1,42 @@
 using AppIsle.Core;
 using System.Text.Json;
 
+if(args is ["--check-online"])
+{
+    async Task VerifyOnline()
+    {
+        using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(9));
+        var token=timeout.Token;
+        var git=await GitWebsite.Refresh(token);
+        var hits=await OnlineCatalog.Search("Git",token);
+        var match=hits.Single(h=>h.Id=="Git.Git");
+        var details=await OnlineCatalog.Details(match.Id,token);
+        if(details.Digest!=git.For(System.Runtime.InteropServices.RuntimeInformation.OSArchitecture)?.Sha256)
+            throw new InvalidDataException("Git publisher and WinGet disagree");
+        Console.WriteLine($"Git publisher + WinGet {git.Version}, {hits.Count} results");
+        var temp=Directory.CreateTempSubdirectory("appisle-fetch-").FullName;
+        try
+        {
+            var editor=await OnlineCatalog.Details("Notepad++.Notepad++",token);
+            var path=await OnlineCatalog.Download(editor,temp,token);
+            Console.WriteLine("Downloaded and verified "+Path.GetFileName(path));
+            foreach(var package in new[]{git.X64,git.Arm64})
+            {
+                using var download=await InstallerDownload.Prepare(git,package,null,token);
+                var saved=await InstallerDownload.Save(download.FileName,temp,Path.GetFileName(package.Url),package.Sha256,token);
+                Console.WriteLine("Verified "+Path.GetFileName(saved));
+            }
+        }
+        finally
+        {
+            foreach(var file in Directory.EnumerateFiles(temp))File.Delete(file);
+            Directory.Delete(temp);
+        }
+    }
+    VerifyOnline().GetAwaiter().GetResult();
+    return;
+}
+
 if(args is ["--probe-arguments",..])
 {
     Console.WriteLine(JsonSerializer.Serialize(args.Skip(1)));
@@ -155,4 +191,5 @@ finally
 InventoryChecks.Run(Check);
 InstallChecks.Run(Check);
 SmartChecks.Run(Check).GetAwaiter().GetResult();
+OnlineChecks.Run(Check).GetAwaiter().GetResult();
 Console.WriteLine($"{passed} checks passed.");

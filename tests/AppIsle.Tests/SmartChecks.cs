@@ -61,7 +61,7 @@ static class SmartChecks
                 var args=await Probe(recipe.Arguments(target));
                 string expected=recipe.ProductId switch
                 {
-                    "7-Zip"=>"/D="+target,"VSCode"=>"/DIR="+target,"Python"=>"TargetDir="+target,_=>target
+                    "7-Zip"=>"/D="+target,"VSCode" or "Git"=>"/DIR="+target,"Python"=>"TargetDir="+target,_=>target
                 };
                 check(args.Contains(expected) && !args.Contains("&"),"one path argument through a real child process "+recipe.ProductId);
                 check(Reject(()=>recipe.Arguments(target+"\" bad")) && Reject(()=>recipe.Arguments("relative")),

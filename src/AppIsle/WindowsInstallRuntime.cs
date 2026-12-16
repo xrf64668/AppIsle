@@ -13,6 +13,13 @@ internal sealed class WindowsInstallRuntime(InstallTicket ticket,IProgress<int> 
     public async Task Download(CancellationToken token)
     {
         if(App.Smoke || App.TestUI)throw new InvalidOperationException("测试模式禁止安装。");
+        // Git may fall back to its per-user directory when the chosen path is unwritable.
+        if(ticket.Recipe.ProductId=="Git")
+        {
+            var folder=Directory.Exists(ticket.Target)?ticket.Target:Path.GetDirectoryName(ticket.Target)!;
+            var probe=Path.Combine(folder,".appisle-"+Guid.NewGuid().ToString("N")+".tmp");
+            using var test=new FileStream(probe,FileMode.CreateNew,FileAccess.Write,FileShare.None,1,FileOptions.DeleteOnClose);
+        }
         download=await InstallerDownload.Prepare(ticket.Recipe,ticket.Payload,progress,token);
     }
 

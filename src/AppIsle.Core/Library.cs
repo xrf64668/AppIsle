@@ -35,7 +35,7 @@ public sealed class Tile
 
 public sealed class Workspace
 {
-    public required string Name { get; init; }
+    public required string Name { get; set; }
     public List<Tile> Tiles { get; set; } = [];
 
     public Tile Pin(string key)
@@ -47,20 +47,33 @@ public sealed class Workspace
         return created;
     }
 
-    public bool Move(string key, int destination)
+    // Reorder only the slots in the filtered view. Hidden pins retain their positions.
+    public bool MoveVisible(string key, string target, IReadOnlyList<Tile> visible)
     {
-        int from = Tiles.FindIndex(t => t.Key == key);
-        if (from < 0 || destination < 0 || destination >= Tiles.Count || from == destination) return false;
-        var tile = Tiles[from];
-        Tiles.RemoveAt(from);
-        Tiles.Insert(destination, tile);
+        if (key == target) return false;
+        var included = visible.ToHashSet();
+        var slots = Enumerable.Range(0, Tiles.Count).Where(i => included.Contains(Tiles[i])).ToArray();
+        if (slots.Length != visible.Count) return false;
+        int from = Array.FindIndex(slots, i => Tiles[i].Key == key);
+        int to = Array.FindIndex(slots, i => Tiles[i].Key == target);
+        if (from < 0 || to < 0) return false;
+        var tile = Tiles[slots[from]];
+        int step = Math.Sign(to - from);
+        for (int i = from; i != to; i += step) Tiles[slots[i]] = Tiles[slots[i + step]];
+        Tiles[slots[to]] = tile;
         return true;
     }
+
+    public bool Move(string key, int destination) =>
+        destination >= 0 && destination < Tiles.Count && MoveVisible(key, Tiles[destination].Key, Tiles);
 }
 
 public sealed class Preferences
 {
-    public List<string> Groups { get; set; } = ["办公学习", "影音娱乐", "设计创作", "开发工具"];
+    static readonly string[] Defaults = ["办公学习", "影音娱乐", "设计创作", "开发工具"];
+    public List<string> Groups { get; set; } = [.. Defaults];
+    public Dictionary<string, int> GroupColors { get; set; } = [];
+    public Dictionary<string, string> SuggestedGroups { get; set; } = [];
     public Dictionary<string, string> Assignments { get; set; } = [];
     public Dictionary<string, int> Launches { get; set; } = [];
     public List<Workspace> Spaces { get; set; } = [];
@@ -72,7 +85,58 @@ public sealed class Preferences
     public string Theme { get; set; } = "浅色";
     public bool CheckUpdates { get; set; } = true;
 
-    public string Group(Entry app) => Assignments.GetValueOrDefault(app.Key, app.SuggestedGroup);
+    public string Group(Entry app)
+    {
+        var suggested = app.SuggestedGroup;
+        return Assignments.GetValueOrDefault(app.Key, SuggestedGroups.GetValueOrDefault(suggested, suggested));
+    }
+
+    public int GroupColor(string name) => GroupColors.GetValueOrDefault(name, Math.Max(0, Groups.IndexOf(name))) % 6;
+
+    public bool MoveGroup(string name, int delta)
+    {
+        int from = Groups.IndexOf(name), to = from + delta;
+        if (from < 0 || to < 0 || to >= Groups.Count || from == to) return false;
+        foreach (var group in Groups) GroupColors.TryAdd(group, GroupColor(group));
+        Groups.RemoveAt(from);
+        Groups.Insert(to, name);
+        return true;
+    }
+
+    public bool ChangeGroup(string original, string? replacement)
+    {
+        int index = Groups.IndexOf(original);
+        if (index < 0 || (replacement != null && (string.IsNullOrWhiteSpace(replacement) ||
+            replacement == "未分组" || Groups.Any(g => g != original && g.Equals(replacement, StringComparison.OrdinalIgnoreCase)))))
+            return false;
+
+        foreach (var group in Groups) GroupColors.TryAdd(group, GroupColor(group));
+        int tint = GroupColors[original];
+        GroupColors.Remove(original);
+        if (replacement == null) Groups.RemoveAt(index);
+        else
+        {
+            Groups[index] = replacement;
+            GroupColors[replacement] = tint;
+        }
+
+        string next = replacement ?? "未分组";
+        foreach (var key in Assignments.Where(a => a.Value == original).Select(a => a.Key).ToArray())
+            Assignments[key] = next;
+        // Map original built-in categories directly, including apps discovered after a rename.
+        foreach (var category in Defaults)
+            if (SuggestedGroups.GetValueOrDefault(category, category) == original) SuggestedGroups[category] = next;
+        return true;
+    }
+
+    public bool RemoveSpace(Workspace space)
+    {
+        if (Spaces.Count <= 1 || !Spaces.Contains(space)) return false;
+        var selected = Spaces[SpaceIndex];
+        Spaces.Remove(space);
+        SpaceIndex = selected == space ? Math.Min(SpaceIndex, Spaces.Count - 1) : Spaces.IndexOf(selected);
+        return true;
+    }
 
     public void Record(Entry app)
     {
@@ -83,9 +147,13 @@ public sealed class Preferences
         entries.Where(a => Launches.ContainsKey(a.Key)).OrderByDescending(a => Launches[a.Key])
                .ThenBy(a => a.Name).Take(5);
 
-    public bool Matches(Entry app, string search) =>
-        string.Join(" ", app.Name, app.ShortName, Group(app), app.Product?.Terms)
-            .Contains(search.Trim(), StringComparison.OrdinalIgnoreCase);
+    public bool Matches(Entry app, string search)
+    {
+        if (string.IsNullOrWhiteSpace(search)) return true;
+        var group = Group(app);
+        return SearchText.Matches(search, app.Name, app.ShortName, group, SearchText.LocalTerms(app.Name)) ||
+            app.Product?.Matches(search, group) == true;
+    }
 
     public void SeedSpaces(IReadOnlyList<Entry> apps)
     {
@@ -108,9 +176,13 @@ public sealed class Preferences
     }
 }
 
-// Each write replaces one small, versioned snapshot in a SQLite transaction.
+public sealed class LayoutConflictException() : InvalidOperationException("布局已在其他窗口更改。");
+
+// Compare the exact original JSON in the same statement as each write, including legacy layouts.
 public sealed class LibraryStore(string file)
 {
+    private string? snapshot;
+
     private SqliteConnection Open()
     {
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(file))!);
@@ -127,18 +199,25 @@ public sealed class LibraryStore(string file)
         using var db = Open();
         using var cmd = db.CreateCommand();
         cmd.CommandText = "SELECT state FROM settings WHERE id=1";
-        return cmd.ExecuteScalar() is string state
-            ? JsonSerializer.Deserialize<Preferences>(state) ?? throw new InvalidDataException()
-            : new Preferences();
+        var raw = cmd.ExecuteScalar() as string;
+        var state = raw == null ? new Preferences() :
+            JsonSerializer.Deserialize<Preferences>(raw) ?? throw new InvalidDataException();
+        snapshot = raw;
+        return state;
     }
 
     public void Save(Preferences state)
     {
         using var db = Open();
         using var cmd = db.CreateCommand();
-        cmd.CommandText = "INSERT OR REPLACE INTO settings(id,state) VALUES(1,$state)";
-        cmd.Parameters.AddWithValue("$state", JsonSerializer.Serialize(state));
-        cmd.ExecuteNonQuery();
+        var next = JsonSerializer.Serialize(state);
+        cmd.CommandText = snapshot == null
+            ? "INSERT OR IGNORE INTO settings(id,state) VALUES(1,$state)"
+            : "UPDATE settings SET state=$state WHERE id=1 AND state=$previous";
+        if (snapshot != null) cmd.Parameters.AddWithValue("$previous", snapshot);
+        cmd.Parameters.AddWithValue("$state", next);
+        if (cmd.ExecuteNonQuery() != 1) throw new LayoutConflictException();
+        snapshot = next;
     }
 }
 

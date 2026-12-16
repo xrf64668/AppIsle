@@ -20,9 +20,15 @@ Check(state.Spaces.Count==3 && state.Spaces[1].Tiles.Count==3, "initial workspac
 Check(state.Spaces[2].Tiles.Single().Key=="music", "entertainment");
 Check(state.Group(entries[3])=="未分组", "unknown software");
 Check(state.Matches(entries[0],"vs CODE") && state.Matches(entries[0],"写代码"), "search with aliases");
+Check(state.Matches(entries[0],"vscode") && state.Matches(entries[0],"vs-code"), "compact code aliases");
+Check(state.Matches(new Entry("zip","7-Zip File Manager",null),"7zip"),"compact zip alias");
+Check(state.Matches(new Entry("calc","计算器",null),"jsq") && state.Matches(entries[4],"weixin"),"local search aliases");
+Check(Catalog.All.Single(p=>p.Matches("火狐")).Name=="Firefox" && Catalog.All.Single(p=>p.Matches("nodejs")).Name=="Node.js","catalog normalized names");
+Check(Catalog.ForName("VS-Code")==null && !state.Matches(entries[0],"!!!"),"search never broadens site identity");
 Check(Catalog.All.Count(p=>p.Matches("解压文件"))>=2,"catalog search by intent");
 Check(Catalog.ForName("Git malicious") == null, "only exact matches get publisher links");
 Check(Catalog.All.All(p=>p.Site.Scheme=="https" && !p.Site.IsLoopback && string.IsNullOrEmpty(p.Site.UserInfo)), "publisher URLs");
+state.Groups.Add("我的工具");
 state.Assignments["git"]="我的工具";
 Check(state.Group(entries[1])=="我的工具","manual grouping wins");
 state.Record(entries[0]); state.Record(entries[1]); state.Record(entries[1]);
@@ -37,6 +43,29 @@ work.Pin("git").Color=4;
 Check(state.Spaces[0].Pin("git").Color!=4, "workspace isolation");
 state.SeedSpaces(entries);
 Check(state.Spaces.Count==3,"seeding does not reset layout");
+var filtered = new Workspace { Name="filtered" };
+var first=filtered.Pin("A"); var hidden=filtered.Pin("B"); var second=filtered.Pin("C"); var last=filtered.Pin("D");
+Check(filtered.MoveVisible("A","D",[first,second,last]) && filtered.Tiles.SequenceEqual([second,hidden,last,first]),"drag preserves filtered-out slots");
+Check(filtered.MoveVisible("A","C",[second,last,first]) && filtered.Tiles.SequenceEqual([first,hidden,second,last]),"drag reverse order");
+Check(!filtered.MoveVisible("A","A",[first,last]) && !filtered.MoveVisible("A","B",[first,last]),"invalid drag is ignored");
+var groups = new Preferences();
+groups.SeedSpaces(entries);
+groups.Shortcuts.Add("custom");
+groups.Assignments["unknown"]="开发工具";
+var pinned = groups.Spaces.SelectMany(w=>w.Tiles).ToList();
+int tint=groups.GroupColor("开发工具");
+Check(groups.MoveGroup("开发工具",-1) && groups.Groups.IndexOf("开发工具")==2 && groups.GroupColor("开发工具")==tint,"reorder keeps group tint");
+Check(!groups.MoveGroup("办公学习",-1) && !groups.ChangeGroup("开发工具","办公学习"),"reject invalid group operations");
+Check(groups.ChangeGroup("开发工具","写代码") && groups.Group(entries[0])=="写代码" && groups.Group(entries[3])=="写代码","rename automatic and manual groups");
+Check(!groups.Matches(entries[1],"开发工具") && groups.Matches(entries[1],"写代码"),"search follows renamed group");
+Check(groups.ChangeGroup("写代码","编程") && groups.Group(new Entry("new","Python",null))=="编程","future apps follow renamed groups");
+Check(groups.ChangeGroup("编程",null) && groups.Group(entries[0])=="未分组" && groups.Group(entries[3])=="未分组","deleted group becomes ungrouped");
+Check(groups.Shortcuts.Single()=="custom" && groups.Spaces.SelectMany(w=>w.Tiles).SequenceEqual(pinned),"group deletion preserves shortcuts and tiles");
+groups.SpaceIndex=2;
+Check(groups.RemoveSpace(groups.Spaces[0]) && groups.SpaceIndex==1 && groups.Spaces[1].Name=="娱乐","preserve selected workspace");
+Check(groups.RemoveSpace(groups.Spaces[1]) && groups.SpaceIndex==0 && !groups.RemoveSpace(groups.Spaces[0]),"retain final workspace");
+var legacy=JsonSerializer.Deserialize<Preferences>("""{"Groups":["开发工具"],"View":2}""")!;
+Check(legacy.Group(entries[0])=="开发工具" && legacy.GroupColor("开发工具")==0,"legacy preferences defaults");
 var rng=new Random(13);
 foreach(var columns in new[]{4,8})
 {
@@ -52,11 +81,25 @@ try
 {
     var store=new LibraryStore(dbFile);
     Check(store.Load().Spaces.Count==0,"empty SQLite store");
+    var other=new LibraryStore(dbFile);
+    var empty=other.Load();
     store.Save(state);
+    bool Conflicts(Preferences data)
+    {
+        try { other.Save(data); return false; }
+        catch (LayoutConflictException) { return true; }
+    }
+    Check(Conflicts(empty),"reject competing first writer");
+    var old=other.Load();
     var copy=store.Load();
     Check(JsonSerializer.Serialize(copy)==JsonSerializer.Serialize(state), "SQLite preferences roundtrip");
     copy.Launches.Clear(); store.Save(copy);
     Check(store.Load().Launches.Count==0,"forget history");
+    old.View=2;
+    Check(Conflicts(old) && store.Load().View==0 && store.Load().Launches.Count==0,"stale writer cannot roll back new data");
+    var refreshed = other.Load();
+    refreshed.View=1; other.Save(refreshed);
+    Check(store.Load().View==1,"reloaded writer saves successfully");
     Check(Catalog.All.All(p=>Path.GetDirectoryName(Catalog.Plan(temp,p))==temp),"install plans remain under selected root");
     Check(Directory.GetDirectories(temp).Length==0,"planning does not create directories");
 }

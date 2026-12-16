@@ -1,6 +1,8 @@
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Velopack;
+using Microsoft.UI.Windowing;
+using System.Security.Principal;
 
 namespace AppIsle;
 
@@ -12,12 +14,21 @@ internal static class Program
         try
         {
             VelopackApp.Build().Run();
+            // Keep Velopack's maintenance callbacks ahead of single-instance activation.
+            using var identity = WindowsIdentity.GetCurrent();
+            using var activation = new EventWaitHandle(false, EventResetMode.AutoReset,
+                App.Smoke ? null : $@"Local\AppIsle.Activate.{identity.User!.Value}.{(App.TestUI ? "test" : "main")}", out bool primary);
+            if (!primary)
+            {
+                activation.Set();
+                return 0;
+            }
             WinRT.ComWrappersSupport.InitializeComWrappers();
             Application.Start(_ =>
             {
                 SynchronizationContext.SetSynchronizationContext(
                     new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread()));
-                new App();
+                new App(activation);
             });
             return Environment.ExitCode;
         }
@@ -32,14 +43,19 @@ internal static class Program
 public partial class App : Application
 {
     public static bool Smoke => Environment.GetCommandLineArgs().Contains("--smoke-test");
-    public static readonly string DataPath = Smoke
+    internal static bool TestUI => Environment.GetCommandLineArgs().Contains("--test-ui");
+    public static readonly string DataPath = Smoke || TestUI
         ? Path.Combine(Path.GetTempPath(), $"AppIsle-test-{Environment.ProcessId}")
         : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AppIsle", "UserData");
 
     private MainWindow? window;
 
-    public App()
+    private readonly EventWaitHandle activation;
+    private RegisteredWaitHandle? registration;
+
+    internal App(EventWaitHandle activation)
     {
+        this.activation = activation;
         InitializeComponent();
         UnhandledException += (_, e) => Log(e.Exception);
     }
@@ -60,5 +76,20 @@ public partial class App : Application
     {
         window = new MainWindow();
         window.Activate();
+        if (Smoke) return;
+        var queue = window.DispatcherQueue;
+        registration = ThreadPool.RegisterWaitForSingleObject(activation, (_, _) => queue.TryEnqueue(() =>
+        {
+            if (window == null) return;
+            if (window.AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter)
+                presenter.Restore();
+            window.Activate();
+            window.AppWindow.Show(true);
+        }), null, Timeout.Infinite, false);
+        window.Closed += (_, _) =>
+        {
+            registration.Unregister(null);
+            window = null;
+        };
     }
 }

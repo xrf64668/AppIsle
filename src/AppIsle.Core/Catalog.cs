@@ -3,8 +3,35 @@ namespace AppIsle.Core;
 public sealed record Product(string Name, string Terms, string Group, string Url, string Folder, params string[] Aliases)
 {
     public Uri Site { get; } = new(Url);
-    public bool Matches(string text) => string.Join(" ", Name, Terms, Group, Site.Host, string.Join(" ", Aliases))
-        .Contains(text.Trim(), StringComparison.OrdinalIgnoreCase);
+    public bool Matches(string text) => Matches(text, Group);
+    internal bool Matches(string text, string group) =>
+        SearchText.Matches(text, Name, Terms, group, Site.Host, Folder, string.Join(" ", Aliases), SearchText.LocalTerms(Name));
+}
+
+internal static class SearchText
+{
+    // Match punctuation and spacing variants only for search, never for assigning publisher links.
+    static string Compact(string text) => new(text.Where(char.IsLetterOrDigit).ToArray());
+
+    internal static bool Matches(string input, params string[] fields)
+    {
+        var query = input.Trim();
+        if (query.Length == 0) return true;
+        var normalized = Compact(query);
+        return fields.Any(field => field.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+            (normalized.Length > 0 && Compact(field).Contains(normalized, StringComparison.OrdinalIgnoreCase)));
+    }
+
+    internal static string LocalTerms(string name) => name.ToLowerInvariant() switch
+    {
+        "微信" => "wx weixin wechat",
+        "firefox" => "huohu",
+        "计算器" or "calculator" => "计算器 calculator jisuanqi jsq",
+        "记事本" or "notepad" => "记事本 notepad jishiben jsb",
+        "画图" or "paint" => "画图 paint huatu",
+        "终端" or "terminal" or "windows terminal" => "终端 terminal zhongduan",
+        _ => ""
+    };
 }
 
 public static class Catalog

@@ -46,25 +46,6 @@ public sealed partial class MainWindow
         catch(COMException) {return false;}
     }
 
-    async Task NewGroup(bool workspace)
-    {
-        var input = new TextBox {MaxLength=12,PlaceholderText=workspace?"例如  视频剪辑":"例如  摄影工具"};
-        if(!await Confirm(workspace?"新建工作空间":"新建分组",input,"创建")) return;
-        var name=input.Text.Trim();
-        var reserved=State.Groups.Concat(State.Spaces.Select(w=>w.Name)).Concat(Destinations.Select(d=>d.Name))
-            .Concat(["未分组","设置"]);
-        if(name.Length==0 || reserved.Contains(name,StringComparer.OrdinalIgnoreCase))
-        {Notify("名称为空或已被使用，请换一个名称。",true);return;}
-        if(workspace)
-        {
-            State.Spaces.Add(new Workspace{Name=name});
-            State.SpaceIndex=State.Spaces.Count-1;
-        }
-        else State.Groups.Add(name);
-        Save();
-        if(workspace) Render(); else Navigate(name);
-    }
-
     void Intro(string title, string description)
     {
         Bar.Children.Add(Text(title,18,true));
@@ -214,6 +195,7 @@ public sealed partial class MainWindow
 
     async Task CheckUpdates(bool manual)
     {
+        if(App.TestUI || App.Smoke) { Notify("测试模式已停用在线更新。"); return; }
         if(updating){if(manual)Notify("正在检查更新…");return;}
         updating=true;
         try

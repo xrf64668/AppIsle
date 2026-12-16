@@ -3,7 +3,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Automation;
 using System.Diagnostics;
-using Windows.ApplicationModel.DataTransfer;
+using Microsoft.UI.Xaml.Input;
 using Windows.Storage.Pickers;
 using static Microsoft.UI.Xaml.HorizontalAlignment;
 
@@ -14,7 +14,6 @@ public sealed partial class MainWindow
     Workspace Space => State.Spaces[State.SpaceIndex];
     double LibraryWidth => Math.Max(230, Root.ActualWidth - SidebarColumn.Width.Value - DetailColumn.Width.Value - 62);
     bool editing;
-    string? dragKey;
 
     void RenderLibrary()
     {
@@ -128,12 +127,12 @@ public sealed partial class MainWindow
         b.ContextFlyout = menu;
     }
 
-    void RenderInspector(Entry app, Tile? tile = null)
+    void RenderInspector(Entry app, Tile? tile = null, List<Tile>? visible = null)
     {
         Panel.Children.Add(AppIcon(app,98));
         var title=Text(app.Name,20,true);
         title.TextAlignment=TextAlignment.Center; Panel.Children.Add(title);
-        if (tile != null && editing)
+        if (tile != null && editing && visible != null)
         {
             Panel.Children.Add(Rule());
             Panel.Children.Add(Text("磁贴大小",14,false,Muted));
@@ -160,11 +159,14 @@ public sealed partial class MainWindow
             }
             Panel.Children.Add(palette);
             Panel.Children.Add(Switch("显示应用名称",tile.Label,value=>{tile.Label=value;Save();RenderContent(false);}));
-            int pos=Space.Tiles.IndexOf(tile);
-            void Move(int delta) { if(Space.Move(tile.Key,pos+delta)){Save();RenderContent(false);} }
+            int pos=visible.IndexOf(tile);
+            void Move(int delta)
+            {
+                if (Space.MoveVisible(tile.Key,visible[pos+delta].Key,visible)) { Save(); RenderContent(false); }
+            }
             var left=IconButton("\uE72B","前移",()=>Move(-1));
             var right=IconButton("\uE72A","后移",()=>Move(1));
-            left.IsEnabled=pos>0; right.IsEnabled=pos<Space.Tiles.Count-1;
+            left.IsEnabled=pos>0; right.IsEnabled=pos<visible.Count-1;
             Panel.Children.Add(Pair(Text("磁贴位置"),Row(left,right)));
             Panel.Children.Add(Rule());
             Panel.Children.Add(ButtonOf("从布局移除",()=>{Space.Tiles.Remove(tile);Save();RenderContent(false);}));
@@ -213,15 +215,19 @@ public sealed partial class MainWindow
             var tab=ButtonOf(w.Name,()=>{State.SpaceIndex=State.Spaces.IndexOf(w);Save();RenderContent(true);});
             if (Space==w) {tab.Foreground=Blue;tab.Background=Surface;}
             else {tab.Background=Clear;tab.BorderBrush=Clear;}
+            tab.ContextFlyout = SpaceMenu(w);
             workspaces.Children.Add(tab);
+            if (w == Space) tab.Loaded += (_, _) => tab.StartBringIntoView();
         }
-        workspaces.Children.Add(IconButton("\uE710","新建工作空间",()=>_ = NewGroup(true)));
+        var manage = IconButton("\uE712","管理工作空间",() => { });
+        manage.Flyout = SpaceMenu(Space);
+        var create = IconButton("\uE710","新建工作空间",()=>_ = NewGroup(true));
         var tabs = new ScrollViewer { Content=workspaces, HorizontalScrollMode=ScrollMode.Enabled,
             HorizontalScrollBarVisibility=ScrollBarVisibility.Auto, VerticalScrollMode=ScrollMode.Disabled,
             VerticalScrollBarVisibility=ScrollBarVisibility.Disabled };
-        Bar.Children.Add(Pair(tabs,ButtonOf(editing?"完成布局":"编辑布局",()=>{
+        Bar.Children.Add(Pair(tabs,Row(create,manage,ButtonOf(editing?"完成布局":"编辑布局",()=>{
             editing=!editing;details=true; Render();
-        },primary:editing)));
+        },primary:editing))));
         var entries=items.ToDictionary(a=>a.Key);
         var tiles=Space.Tiles.Where(t=>entries.ContainsKey(t.Key)).ToList();
         if (tiles.Count == 0)
@@ -229,6 +235,7 @@ public sealed partial class MainWindow
             Page.Children.Add(Text("这里还没有匹配的磁贴",19,true));
             Page.Children.Add(Text("切换到图标视图，右键单击应用即可固定到工作空间。",14,false,Muted));
             Page.Children.Add(ButtonOf("选择应用",()=>{State.View=0; Save(); Navigate("我的应用");}));
+            if (Query.Length > 0) Page.Children.Add(ButtonOf("去找软件",()=>Navigate("找软件")));
             Foot.Text=""; return;
         }
         if (!tiles.Any(t=>t.Key==model.Selected?.Key)) model.Selected=entries[tiles[0].Key];
@@ -238,6 +245,7 @@ public sealed partial class MainWindow
         var grid=new Grid{ColumnSpacing=8,RowSpacing=8,HorizontalAlignment=Left};
         for(int i=0;i<columns;i++) grid.ColumnDefinitions.Add(new(){Width=new GridLength(unit)});
         for(int i=0;i<cells.Max(c=>c.Y+c.Height);i++) grid.RowDefinitions.Add(new(){Height=new GridLength(unit)});
+        var buttons = new List<Button>();
         for(int i=0;i<tiles.Count;i++)
         {
             var tile=tiles[i]; var app=entries[tile.Key];
@@ -257,25 +265,80 @@ public sealed partial class MainWindow
             b.CornerRadius=new(Math.Min(18,unit/4)); b.BorderThickness=new(2);
             b.BorderBrush=app==model.Selected?Blue:Clear;
             b.Background=Ink(TileColor(tile.Color),Dark?(byte)58:(byte)42);
-            BindAppMenu(b,app);
-            b.CanDrag=b.AllowDrop=editing;
-            b.DragStarting+=(_,args)=>{dragKey=tile.Key;args.Data.SetText(app.Name);args.AllowedOperations=DataPackageOperation.Move;};
-            b.DragOver+=(_,args)=>{if(dragKey!=null)args.AcceptedOperation=DataPackageOperation.Move;};
-            b.Drop+=(_,args)=>{
-                if (dragKey is not null && Space.Move(dragKey,Space.Tiles.IndexOf(tile)))
-                {
-                    model.Selected=entries[dragKey];Save();DispatcherQueue.TryEnqueue(()=>RenderContent(false));
-                }
-                dragKey=null;
-            };
-            b.DropCompleted+=(_,_)=>dragKey=null;
+            if (!editing) BindAppMenu(b,app);
+            buttons.Add(b);
             Grid.SetColumn(b,cell.X);Grid.SetRow(b,cell.Y);
             Grid.SetColumnSpan(b,cell.Width);Grid.SetRowSpan(b,cell.Height);
             grid.Children.Add(b);
         }
+        if (editing) EnableReorder(grid, buttons, tiles, entries);
         Page.Children.Add(grid);
-        RenderInspector(model.Selected!,tiles.First(t=>t.Key==model.Selected!.Key));
+        RenderInspector(model.Selected!,tiles.First(t=>t.Key==model.Selected!.Key),tiles);
         Foot.Text=editing?"拖动磁贴调整位置，选择磁贴编辑外观":"单击磁贴打开应用";
+    }
+
+    // A single capture layer avoids Button press handling and keeps the drag inside this grid.
+    void EnableReorder(Grid grid, List<Button> buttons, List<Tile> tiles, Dictionary<string,Entry> entries)
+    {
+        var layer = new Border { Background = Clear, ManipulationMode = ManipulationModes.None };
+        Grid.SetColumnSpan(layer, grid.ColumnDefinitions.Count);
+        Grid.SetRowSpan(layer, grid.RowDefinitions.Count);
+        grid.Children.Add(layer);
+        uint? pointer = null;
+        int source = -1, target = -1;
+        string hint = "";
+        int Hit(PointerRoutedEventArgs args) => buttons.FindIndex(button =>
+        {
+            var point = args.GetCurrentPoint(button).Position;
+            return point.X >= 0 && point.Y >= 0 && point.X < button.ActualWidth && point.Y < button.ActualHeight;
+        });
+        void Reset()
+        {
+            if (pointer == null) return;
+            pointer = null;
+            buttons[source].Opacity = 1;
+            if (target >= 0) buttons[target].BorderBrush = entries[tiles[target].Key] == model.Selected ? Blue : Clear;
+            Foot.Text = hint;
+            source = target = -1;
+        }
+        layer.PointerPressed += (_, e) =>
+        {
+            if (pointer != null || !e.GetCurrentPoint(layer).Properties.IsLeftButtonPressed) return;
+            int index = Hit(e);
+            if (index < 0 || !layer.CapturePointer(e.Pointer)) return;
+            pointer = e.Pointer.PointerId;
+            source = index;
+            hint = Foot.Text;
+            buttons[source].Opacity = .55;
+            e.Handled = true;
+        };
+        layer.PointerMoved += (_, e) =>
+        {
+            if (pointer != e.Pointer.PointerId) return;
+            int index = Hit(e);
+            if (index == target) return;
+            if (target >= 0) buttons[target].BorderBrush = entries[tiles[target].Key] == model.Selected ? Blue : Clear;
+            target = index;
+            if (target >= 0) buttons[target].BorderBrush = Blue;
+            Foot.Text = target >= 0 && target != source
+                ? $"松开移到「{entries[tiles[target].Key].ShortName}」的位置" : hint;
+            e.Handled = true;
+        };
+        layer.PointerReleased += (_, e) =>
+        {
+            if (pointer != e.Pointer.PointerId) return;
+            int from = source, to = Hit(e);
+            Reset();
+            layer.ReleasePointerCapture(e.Pointer);
+            e.Handled = true;
+            if (to < 0) return;
+            var moved = tiles[from];
+            model.Selected = entries[moved.Key];
+            if (Space.MoveVisible(moved.Key, tiles[to].Key, tiles)) Save();
+            RenderContent(false);
+        };
+        layer.PointerCanceled += (_, e) => { if (pointer == e.Pointer.PointerId) Reset(); };
+        layer.PointerCaptureLost += (_, e) => { if (pointer == e.Pointer.PointerId) Reset(); };
     }
 
     async Task PinToSpace(Entry entry)

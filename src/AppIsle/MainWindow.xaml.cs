@@ -32,10 +32,10 @@ public sealed partial class MainWindow : Window
     Preferences State => model.State;
     string CurrentPage => model.PageName;
     string Query => Search.Text.Trim();
-    bool IsGroup => State.Groups.Contains(CurrentPage);
+    bool IsGroup => CurrentPage == "未分组" || State.Groups.Contains(CurrentPage);
     bool IsLibrary => IsGroup || CurrentPage == "我的应用";
     string? Filter => IsGroup ? CurrentPage : null;
-    readonly List<string> history = ["我的应用"];
+    readonly List<(string Name, string Query)> history = [("我的应用", "")];
     readonly Dictionary<string, WriteableBitmap> icons = [];
     readonly DispatcherTimer noticeTimer = new() { Interval = TimeSpan.FromSeconds(4) };
     int position, scanGeneration, resizeKey;
@@ -74,7 +74,7 @@ public sealed partial class MainWindow : Window
             await Scan();
             if (readOnly) Notify("无法读取本地设置。本次使用临时布局，不会覆盖原数据。", true);
             if (App.Smoke) await SmokeTest();
-            else if (State.CheckUpdates) await CheckUpdates(false);
+            else if (!App.TestUI && State.CheckUpdates) await CheckUpdates(false);
         };
         Root.SizeChanged += async (_,_) =>
         {
@@ -197,6 +197,25 @@ public sealed partial class MainWindow : Window
     {
         if (readOnly) { Notify("本次更改仅在当前窗口有效。",true); return; }
         try { store.Save(State); }
+        catch (LayoutConflictException)
+        {
+            readOnly = true;
+            DispatcherQueue.TryEnqueue(async () =>
+            {
+                try
+                {
+                    model.State = store.Load();
+                    readOnly = editing = false;
+                    history.Clear(); history.Add(("我的应用", "")); position = 0;
+                    model.PageName = "我的应用";
+                    Search.Text = "";
+                    SetTheme();
+                    await Scan();
+                    Notify("其他窗口已更改布局，已重新载入。请重试刚才的操作。", true);
+                }
+                catch (Exception ex) { readOnly = true; App.Log(ex); Notify("无法重新读取布局，请重启归屿。", true); }
+            });
+        }
         catch (Exception ex) { Notify("无法保存设置，请检查本地存储。", true); App.Log(ex); }
     }
 
@@ -266,17 +285,33 @@ public sealed partial class MainWindow : Window
         return host;
     }
 
-    void Navigate(string name, bool remember=true)
+    void Navigate(string name)
     {
-        if (remember && name != CurrentPage)
+        var search = IsLibrary && name == "找软件" ? Query : "";
+        if (name != CurrentPage)
         {
-            history.RemoveRange(position+1,history.Count-position-1);
-            history.Add(name); position++;
+            history[position] = (CurrentPage, Query);
+            history.RemoveRange(position + 1, history.Count - position - 1);
+            history.Add((name, search));
+            position++;
         }
+        ShowPage(name, search);
+    }
+
+    void Traverse(int step)
+    {
+        if (position + step < 0 || position + step >= history.Count) return;
+        history[position] = (CurrentPage, Query);
+        position += step;
+        ShowPage(history[position].Name, history[position].Query);
+    }
+
+    void ShowPage(string name, string search)
+    {
         model.PageName = name;
-        Search.Text = "";
+        Search.Text = search;
         Render();
-        Viewer.ChangeView(null,0,null,true);
+        Viewer.ChangeView(null, 0, null, true);
     }
 
     void Render()
@@ -305,31 +340,45 @@ public sealed partial class MainWindow : Window
             bool selected = CurrentPage == name;
             var icon = Glyph(glyph,18,selected ? White : color == null ? null : Ink(color));
             var content = Row(icon);
-            if (!narrow) content.Children.Add(Text(name,15,selected,selected ? White : null));
+            if (!narrow)
+            {
+                var label = Text(name,15,selected,selected ? White : null);
+                label.MaxWidth = SidebarColumn.Width.Value - 90;
+                label.MaxLines = 1; label.TextTrimming = TextTrimming.CharacterEllipsis;
+                content.Children.Add(label);
+            }
             var b = ButtonOf(content,()=>Navigate(name),name,selected,!selected);
             b.Padding = new(narrow? 3 : 11,8,narrow?3:8,8); b.Height = 42;
             b.HorizontalContentAlignment = narrow ? Center : Left; b.HorizontalAlignment = HorizontalAlignment.Stretch;
+            if (color != null) b.ContextFlyout = GroupMenu(name);
             (name == "设置" ? BottomNav : Nav).Children.Add(b);
         }
         foreach(var d in Destinations) Item(d.Name,d.Icon);
         var add = IconButton("\uE710","新建分组",()=> _ = NewGroup(false));
         Nav.Children.Add(narrow ? add : Pair(Text("我的分组",13,false,Muted),add));
         Nav.Children[Nav.Children.Count-1].SetValue(FrameworkElement.MarginProperty,new Thickness(narrow?0:10,24,0,0));
-        for(var i=0;i<State.Groups.Count;i++) Item(State.Groups[i],"\uE8D5",Tints[i%Tints.Length]);
+        for(var i=0;i<State.Groups.Count;i++) Item(State.Groups[i],"\uE8D5",Tints[State.GroupColor(State.Groups[i])]);
+        Item("未分组","\uE838");
         Item("设置","\uE713");
         History.Children.Clear();
-        var back = IconButton("\uE76B","后退",()=>Navigate(history[--position],false));
-        var forward = IconButton("\uE76C","前进",()=>Navigate(history[++position],false));
+        var back = IconButton("\uE76B","后退",()=>Traverse(-1));
+        var forward = IconButton("\uE76C","前进",()=>Traverse(1));
         back.IsEnabled = position>0; forward.IsEnabled = position<history.Count-1;
         History.Children.Add(back); History.Children.Add(forward);
         History.Visibility = Root.ActualWidth < 1040 ? Visibility.Collapsed : Visibility.Visible;
         Views.Children.Clear(); Actions.Children.Clear(); Tools.Children.Clear();
-        Search.Width = Root.ActualWidth < 1040 ? 128 : 198;
-        Search.Visibility = CurrentPage is "设置" or "安装管理" ? Visibility.Collapsed : Visibility.Visible;
+        Search.Width = Root.ActualWidth < 1040 ? 146 : 198;
+        SearchBox.Visibility = CurrentPage is "设置" or "安装管理" ? Visibility.Collapsed : Visibility.Visible;
         Search.PlaceholderText = CurrentPage switch {
             "找软件"=>"搜索软件或用途","目录整理"=>"搜索目录","环境变量"=>"搜索 PATH",_=>"搜索应用"};
         if (IsLibrary)
         {
+            if (IsGroup && CurrentPage != "未分组")
+            {
+                var manage = IconButton("\uE712", "管理分组", () => { });
+                manage.Flyout = GroupMenu(CurrentPage);
+                Actions.Children.Add(manage);
+            }
             string[] labels = ["图标视图","列表视图","磁贴布局"];
             string[] glyphs = ["\uECA5","\uE8FD","\uE80A"];
             for (var i=0;i<3;i++)

@@ -5,6 +5,18 @@ namespace AppIsle.Core;
 
 public sealed record Entry(string Key, string Name, string? Target, string? IconPath = null, bool Manual = false)
 {
+    public string? FileVersion { get; init; }
+    public string? Company { get; init; }
+    public string? Version => Install?.Version ?? FileVersion;
+    public string? Publisher => Install?.Publisher ?? Company;
+    public Installation? Install { get; init; }
+    public bool InstallOnly { get; init; }
+    public bool Missing { get; init; }
+    public bool CanOpen => !InstallOnly && !Missing;
+    public string? Folder => Install?.Location ?? (Target == null ? null : Path.GetDirectoryName(Target));
+    public string? Drive => Folder is { Length: > 1 } path && path[1] == ':' ? path[..2].ToUpperInvariant() : null;
+    public string Source => Install?.PackageFamily != null ? "Windows 应用包" :
+        Install != null ? "桌面软件" : Manual ? "手动添加" : "系统入口";
     public Product? Product => Catalog.ForName(Name);
     public string SuggestedGroup => Product?.Group ?? Name switch
     {
@@ -76,6 +88,7 @@ public sealed class Preferences
     public Dictionary<string, string> SuggestedGroups { get; set; } = [];
     public Dictionary<string, string> Assignments { get; set; } = [];
     public Dictionary<string, int> Launches { get; set; } = [];
+    public Dictionary<string, DateTimeOffset> LastLaunch { get; set; } = [];
     public List<Workspace> Spaces { get; set; } = [];
     public List<string> Shortcuts { get; set; } = [];
     public int SpaceIndex { get; set; }
@@ -140,24 +153,35 @@ public sealed class Preferences
 
     public void Record(Entry app)
     {
-        if (RecordLaunches) Launches[app.Key] = Launches.GetValueOrDefault(app.Key) + 1;
+        if (!RecordLaunches || !app.CanOpen) return;
+        Launches[app.Key] = Launches.GetValueOrDefault(app.Key) + 1;
+        LastLaunch[app.Key] = DateTimeOffset.UtcNow;
+    }
+
+    public void SetRecording(bool enabled)
+    {
+        RecordLaunches = enabled;
+        if (!enabled) { Launches.Clear(); LastLaunch.Clear(); }
     }
 
     public IEnumerable<Entry> Frequent(IEnumerable<Entry> entries) =>
-        entries.Where(a => Launches.ContainsKey(a.Key)).OrderByDescending(a => Launches[a.Key])
+        entries.Where(a => a.CanOpen && Launches.ContainsKey(a.Key)).OrderByDescending(a => Launches[a.Key])
                .ThenBy(a => a.Name).Take(5);
 
     public bool Matches(Entry app, string search)
     {
         if (string.IsNullOrWhiteSpace(search)) return true;
         var group = Group(app);
-        return SearchText.Matches(search, app.Name, app.ShortName, group, SearchText.LocalTerms(app.Name)) ||
+        return SearchText.Matches(search, app.Name, app.ShortName, group, SearchText.LocalTerms(app.Name),
+            app.Install?.Name ?? "", app.Publisher ?? "", app.Version ?? "") ||
             app.Product?.Matches(search, group) == true;
     }
 
     public void SeedSpaces(IReadOnlyList<Entry> apps)
     {
-        if (Spaces.Count > 0 || apps.Count == 0) return;
+        if (Spaces.Count > 0) return;
+        apps = apps.Where(a => a.CanOpen).ToList();
+        if (apps.Count == 0) return;
         foreach (var name in new[] { "日常", "工作", "娱乐" })
         {
             var space = new Workspace { Name = name };

@@ -134,4 +134,5 @@ finally
     File.Delete(dbFile);
     Directory.Delete(temp);
 }
+InventoryChecks.Run(Check);
 Console.WriteLine($"{passed} checks passed.");

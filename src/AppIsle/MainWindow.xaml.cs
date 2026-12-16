@@ -35,7 +35,7 @@ public sealed partial class MainWindow : Window
     bool IsGroup => CurrentPage == "未分组" || State.Groups.Contains(CurrentPage);
     bool IsLibrary => IsGroup || CurrentPage == "我的应用";
     string? Filter => IsGroup ? CurrentPage : null;
-    readonly List<(string Name, string Query)> history = [("我的应用", "")];
+    readonly List<(string Name, string Query, LibraryQuery Filters)> history = [("我的应用", "", new())];
     readonly Dictionary<string, WriteableBitmap> icons = [];
     readonly DispatcherTimer noticeTimer = new() { Interval = TimeSpan.FromSeconds(4) };
     int position, scanGeneration, resizeKey;
@@ -85,12 +85,16 @@ public sealed partial class MainWindow : Window
             if (resizeKey != WidthKey) Render();
         };
         Root.ActualThemeChanged += (_,_) => { if(ready) Render(); };
-        Search.TextChanged += (_,_) => { if (ready) RenderContent(true); };
+        Search.TextChanged += (_,_) => { if (ready) { selection.Clear(); RenderContent(true); } };
+        SetupLibraryInput();
         BindKey(VirtualKey.K, VirtualKeyModifiers.Control, () => { Search.Focus(FocusState.Programmatic); Search.SelectAll(); });
         BindKey(VirtualKey.F5, VirtualKeyModifiers.None, () => _ = Scan());
         BindKey(VirtualKey.Escape, VirtualKeyModifiers.None, () =>
         {
-            if (tileDrag?.Cancel() != true) Search.Text = "";
+            if (tileDrag?.Cancel() == true || CancelMarquee()) return;
+            if (selectMode) { StopSelecting(); RenderContent(false); }
+            else if (Query.Length > 0) Search.Text = "";
+            else if (IsLibrary) SetQuery(new());
         });
         Activated += (_, e) =>
         {
@@ -191,6 +195,8 @@ public sealed partial class MainWindow : Window
     void Notify(string message, bool error = false)
     {
         Notice.Severity = error ? InfoBarSeverity.Warning : InfoBarSeverity.Informational;
+        Notice.ActionButton = null;
+        noticeTimer.Interval=TimeSpan.FromSeconds(4);
         Notice.Message = message;
         Notice.IsOpen = true; noticeTimer.Stop(); noticeTimer.Start();
     }
@@ -201,10 +207,10 @@ public sealed partial class MainWindow : Window
         catch (Exception ex) { Notify(ex.Message, true); }
     }
 
-    void Save()
+    bool Save()
     {
-        if (readOnly) { Notify("本次更改仅在当前窗口有效。",true); return; }
-        try { store.Save(State); }
+        if (readOnly) { Notify("本次更改仅在当前窗口有效。",true); return false; }
+        try { store.Save(State); return true; }
         catch (LayoutConflictException)
         {
             readOnly = true;
@@ -214,7 +220,7 @@ public sealed partial class MainWindow : Window
                 {
                     model.State = store.Load();
                     readOnly = editing = false;
-                    history.Clear(); history.Add(("我的应用", "")); position = 0;
+                    history.Clear(); history.Add(("我的应用", "",new())); position = 0;
                     model.PageName = "我的应用";
                     Search.Text = "";
                     SetTheme();
@@ -225,6 +231,7 @@ public sealed partial class MainWindow : Window
             });
         }
         catch (Exception ex) { Notify("无法保存设置，请检查本地存储。", true); App.Log(ex); }
+        return false;
     }
 
     void Copy(string value)
@@ -243,6 +250,7 @@ public sealed partial class MainWindow : Window
         {
             var entries = await ShellLibrary.OnSta(() => ShellLibrary.Read(manual));
             if (generation != scanGeneration) return;
+            StopSelecting();
             model.Apps = entries;
             State.SeedSpaces(entries);
             if (State.Spaces.Count == 0) State.Spaces.Add(new() {Name="日常"});
@@ -257,7 +265,7 @@ public sealed partial class MainWindow : Window
                     if (generation != scanGeneration) break;
                     try
                     {
-                        var icon = ShellLibrary.Icon(entry.IconPath) ?? ShellLibrary.Icon(entry.Target);
+                        var icon = entry.Missing ? null : ShellLibrary.Icon(entry.IconPath) ?? ShellLibrary.Icon(entry.Target);
                         if (icon != null) DispatcherQueue.TryEnqueue(() => SetIcon(entry.Key, icon));
                     }
                     catch (Exception) { /* A broken shell icon must not hide the application. */ }
@@ -298,9 +306,9 @@ public sealed partial class MainWindow : Window
         var search = IsLibrary && name == "找软件" ? Query : "";
         if (name != CurrentPage)
         {
-            history[position] = (CurrentPage, Query);
+            history[position] = (CurrentPage, Query, libraryQuery);
             history.RemoveRange(position + 1, history.Count - position - 1);
-            history.Add((name, search));
+            history.Add((name, search, new()));
             position++;
         }
         ShowPage(name, search);
@@ -309,13 +317,15 @@ public sealed partial class MainWindow : Window
     void Traverse(int step)
     {
         if (position + step < 0 || position + step >= history.Count) return;
-        history[position] = (CurrentPage, Query);
+        history[position] = (CurrentPage, Query, libraryQuery);
         position += step;
-        ShowPage(history[position].Name, history[position].Query);
+        ShowPage(history[position].Name, history[position].Query, history[position].Filters);
     }
 
-    void ShowPage(string name, string search)
+    void ShowPage(string name, string search, LibraryQuery? previous = null)
     {
+        StopSelecting();
+        libraryQuery = State.View==2 ? new() : previous ?? new();
         model.PageName = name;
         Search.Text = search;
         Render();
@@ -393,6 +403,7 @@ public sealed partial class MainWindow : Window
             {
                 int view=i;
                 Views.Children.Add(IconButton(glyphs[i],labels[i],()=>{
+                    if (view == 2) { StopSelecting(); libraryQuery = new(); }
                     State.View=view; Save(); Render();
                 },State.View==i));
             }
@@ -407,6 +418,8 @@ public sealed partial class MainWindow : Window
 
     void RenderContent(bool top)
     {
+        CancelMarquee();
+        itemViews.Clear();
         tileDrag?.Detach();
         tileDrag = null;
         iconHosts.Clear();

@@ -31,6 +31,22 @@ public sealed partial class MainWindow
                 await stream.AsStreamForRead().CopyToAsync(file);
             }
             await Capture("library");
+            State.View=1; Render();
+            SetQuery(new(AppIsle.Core.AppScope.Installed,AppIsle.Core.AppOrder.Size));
+            if(visibleRows.Any(a=>a.Install==null))throw new InvalidOperationException("Scope filter failed");
+            await Capture("installed");
+            SetQuery(new(AppIsle.Core.AppScope.Launchable));
+            if(visibleRows.Any(a=>!a.CanOpen))throw new InvalidOperationException("Launch filter failed");
+            if(visibleRows.Count>=3)
+            {
+                StartSelecting(visibleRows[0]);
+                selection.Select(visibleRows,visibleRows[2],true,false,null);
+                RefreshSelection();
+                if(selection.Keys.Count!=3 || !selectMode)throw new InvalidOperationException("Selection failed");
+                await Capture("selection");
+            }
+            SetQuery(new());
+            if(selectMode || selection.Keys.Count!=0)throw new InvalidOperationException("Selection escaped filter");
             State.View=2; editing=true; Render();
             await Capture("tiles");
             if (tileDrag is { } drag && Space.Tiles.Count >= 3)
@@ -60,11 +76,13 @@ public sealed partial class MainWindow
             State.View=1; Render();
             await Task.Delay(150);
             Search.Text="火狐";
+            SetQuery(new(AppIsle.Core.AppScope.Installed,AppIsle.Core.AppOrder.Name));
             Navigate("找软件");
             if(Query!="火狐" || Page.Children.Count!=1)throw new InvalidOperationException("Library search handoff failed");
             Search.Text="vscode";
             Traverse(-1);
-            if(Query!="火狐" || !IsLibrary)throw new InvalidOperationException("Back search failed");
+            if(Query!="火狐" || !IsLibrary || libraryQuery.Scope!=AppIsle.Core.AppScope.Installed ||
+                libraryQuery.Order!=AppIsle.Core.AppOrder.Name)throw new InvalidOperationException("Back search failed");
             Traverse(1);
             if(Query!="vscode" || CurrentPage!="找软件" || Page.Children.Count!=1)throw new InvalidOperationException("Forward search failed");
             Search.Text="解压文件";
@@ -76,7 +94,7 @@ public sealed partial class MainWindow
             Navigate("目录整理"); await Task.Delay(150);
             Navigate("设置"); State.Theme="深色"; SetTheme();
             await Capture("settings");
-            File.WriteAllText(Path.Combine(App.DataPath,"smoke.txt"),$"Apps={model.Apps.Count}; Icons={icons.Count}; OK");
+            File.WriteAllText(Path.Combine(App.DataPath,"smoke.txt"),$"Apps={model.Apps.Count}; Icons={icons.Count}; Installed={model.Apps.Count(a=>a.Install!=null)}; Packaged={model.Apps.Count(a=>a.Install?.PackageFamily!=null)}; Records={model.Apps.Count(a=>a.InstallOnly)}; OK");
         }
         catch(Exception ex){App.Log(ex);Environment.ExitCode=2;}
         finally{Close();}

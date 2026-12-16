@@ -23,8 +23,12 @@ internal static class ShellLibrary
     public static List<Entry> Read(string[] manual)
     {
         Dictionary<string, Entry> entries = new(StringComparer.OrdinalIgnoreCase);
-        foreach (var path in manual.Where(File.Exists))
-            entries[path] = new(path, Path.GetFileNameWithoutExtension(path), path, path, true);
+        foreach (var path in manual)
+        {
+            bool missing = !File.Exists(path);
+            entries[path] = new(path, Path.GetFileNameWithoutExtension(path), path, missing ? null : path, true)
+                { Missing = missing };
+        }
         try
         {
             dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application", true)!)!;
@@ -67,13 +71,15 @@ internal static class ShellLibrary
                     entries.TryAdd(path, new(path, Path.GetFileNameWithoutExtension(path), null, path));
             }
         }
-        return entries.Values.OrderByDescending(a => a.Product != null)
+        var launchers = entries.Values.OrderByDescending(a => a.Product != null)
             .ThenByDescending(a => a.SuggestedGroup != "未分组")
             .ThenBy(a => a.Name).ToList();
+        return InstalledApps.Enrich(launchers);
     }
 
     public static void Start(Entry app)
     {
+        if (!app.CanOpen) throw new InvalidOperationException("没有可用的启动入口。");
         if (app.Manual || Path.IsPathFullyQualified(app.Key))
         {
             if (!File.Exists(app.Key)) throw new FileNotFoundException("应用已移动，请刷新应用库。");

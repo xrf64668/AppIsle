@@ -45,7 +45,7 @@ public partial class App : Application
     public static bool Smoke => Environment.GetCommandLineArgs().Contains("--smoke-test");
     internal static bool TestUI => Environment.GetCommandLineArgs().Contains("--test-ui");
     public static readonly string DataPath = Smoke || TestUI
-        ? Path.Combine(Path.GetTempPath(), $"AppIsle-test-{Environment.ProcessId}")
+        ? Directory.CreateTempSubdirectory($"AppIsle-test-{Environment.ProcessId}-").FullName
         : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AppIsle", "UserData");
 
     private MainWindow? window;

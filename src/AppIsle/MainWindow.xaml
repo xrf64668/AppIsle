@@ -45,12 +45,16 @@
             <ScrollViewer x:Name="Viewer" Grid.Row="1" HorizontalScrollMode="Disabled" VerticalScrollBarVisibility="Auto">
                 <StackPanel x:Name="Page" Spacing="10" Padding="1,0,10,16"/>
             </ScrollViewer>
+            <Canvas x:Name="SelectionLayer" Grid.Row="1" IsHitTestVisible="False">
+                <Border x:Name="SelectionRect" Visibility="Collapsed" Background="#245098FF"
+                        BorderBrush="#AF3384F8" BorderThickness="1" CornerRadius="5"/>
+            </Canvas>
             <TextBlock x:Name="Foot" Grid.Row="2" TextAlignment="Center" Margin="0,6,0,0"
                        TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="13"/>
         </Grid>
         <Border x:Name="Inspector" Grid.Column="2" Grid.Row="1" BorderThickness="1,0,0,0"
                 BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
-            <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <ScrollViewer x:Name="DetailViewer" VerticalScrollBarVisibility="Auto">
                 <StackPanel x:Name="Panel" Spacing="11" Padding="22,16,22,30"/>
             </ScrollViewer>
         </Border>

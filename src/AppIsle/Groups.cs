@@ -98,7 +98,7 @@ public sealed partial class MainWindow
         else if ((name = await AskName(false, group)) == null) return;
         if (!State.ChangeGroup(group, name)) return;
         for (int i = 0; i < history.Count; i++)
-            if (history[i].Name == group) history[i] = (name ?? "未分组", history[i].Query);
+            if (history[i].Name == group) history[i] = (name ?? "未分组", history[i].Query, history[i].Filters);
         if (CurrentPage == group) model.PageName = name ?? "未分组";
         Save(); Render();
     }

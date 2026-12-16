@@ -179,12 +179,12 @@ public sealed partial class MainWindow
         {State.Theme=value;Save();SetTheme();Render();},"外观");
         theme.Width=160;
         Info("外观","切换整个窗口的配色",theme,"\uE790");
-        Page.Children.Add(Switch("根据从归屿启动的次数显示常用应用",State.RecordLaunches,enabled=>
+        Page.Children.Add(Switch("记录从归屿启动的次数和时间",State.RecordLaunches,enabled=>
         {
-            State.RecordLaunches=enabled; if(!enabled)State.Launches.Clear();
-            Save();Notify(enabled?"已开始在本机记录启动次数":"已停止记录并清空启动次数");
+            State.SetRecording(enabled);
+            Save();Notify(enabled?"已开始在本机记录启动次数和时间":"已停止记录并清空启动历史");
         }));
-        Page.Children.Add(Text("关闭后清空启动次数，手动分组与磁贴保持不变。",13,false,Muted));
+        Page.Children.Add(Text("关闭后清空启动次数和时间，手动分组与磁贴保持不变。",13,false,Muted));
         Page.Children.Add(Rule());
         Page.Children.Add(Switch("启动时检查新版本",State.CheckUpdates,on=>{State.CheckUpdates=on;Save();}));
         Info("归屿 · AppIsle",$"{VersionName}  ·  {(Preview?"预览版":"正式版")}  ·  {RuntimeInformation.ProcessArchitecture}",

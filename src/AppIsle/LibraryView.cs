@@ -1,8 +1,6 @@
 using AppIsle.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Automation;
-using System.Diagnostics;
 using Windows.Storage.Pickers;
 using static Microsoft.UI.Xaml.HorizontalAlignment;
 
@@ -16,38 +14,55 @@ public sealed partial class MainWindow
 
     void RenderLibrary()
     {
-        var items = model.Apps.Where(a => (Filter == null || Filter == State.Group(a)) && State.Matches(a, Query)).ToList();
+        var items = libraryQuery.Apply(model.Apps,State,Filter,Query,DateTimeOffset.Now);
         if (State.View == 2 && State.Spaces.Count > 0)
         {
-            RenderTiles(items);
+            RenderTiles(items.Where(a=>a.CanOpen).ToList());
             return;
         }
         if (model.Selected == null || !items.Contains(model.Selected)) model.Selected = items.FirstOrDefault();
+        var common = Query.Length == 0 && Filter == null && libraryQuery == new LibraryQuery()
+            ? State.Frequent(items).ToList() : [];
+        var others = items.Except(common).ToList();
+        visibleRows = [.. common, .. others];
+        selection.Keys.IntersectWith(visibleRows.Select(a => a.Key));
+        LibraryToolbar();
         if (items.Count == 0)
         {
-            Page.Children.Add(Text(model.Apps.Count == 0 ? "应用库" : "没有匹配的应用",22,true));
-            Page.Children.Add(Text(IsGroup ? "在「我的应用」中选中应用，即可更改所属分组。" : "可以添加本地程序，或去官网找软件。",15,false,Muted));
-            Page.Children.Add(ButtonOf("去找软件",()=>Navigate("找软件")));
+            var empty = new StackPanel { Spacing=13, HorizontalAlignment=Center, Margin=new(0,54,0,0) };
+            bool filtered = libraryQuery != new LibraryQuery() || Query.Length > 0;
+            empty.Children.Add(Glyph(filtered ? "\uE721" : "\uE8B7",36,Muted));
+            var title = Text(model.Apps.Count==0 ? "正在读取应用…" : filtered ? "没有匹配的应用" : "还没有应用",19,true);
+            title.HorizontalAlignment=Center;
+            empty.Children.Add(title);
+            if (filtered)
+            {
+                var reset=ButtonOf("清除搜索与筛选",()=>{Search.Text="";SetQuery(new());});
+                reset.HorizontalAlignment=Center;
+                empty.Children.Add(reset);
+            }
+            else if (IsGroup) empty.Children.Add(Text("在「我的应用」中选择应用，移入这个分组。",14,false,Muted));
+            if (Query.Length>0 || !IsGroup)
+            {
+                var find=ButtonOf("去找软件",()=>Navigate("找软件"),flat:true);
+                find.HorizontalAlignment=Center; find.Foreground=Blue; empty.Children.Add(find);
+            }
+            Page.Children.Add(empty);
         }
         else
         {
-            var common = Query.Length==0 && Filter==null ? State.Frequent(items).ToList() : [];
-            if (common.Count > 0)
-            {
-                Section("常用",common);
-                Page.Children.Add(Rule());
-            }
-            var others = items.Except(common).ToList();
-            if (others.Count>0)
-                Section(Query.Length>0 ? "搜索结果" : common.Count>0 ? "其他应用" : "所有应用",others);
-            if (model.Selected != null) RenderInspector(model.Selected);
+            if(common.Count>0) { Section("常用",common); Page.Children.Add(Rule()); }
+            if(others.Count>0) Section(Query.Length>0 ? "搜索结果" : common.Count>0 ? "其他应用" :
+                libraryQuery.Scope switch { AppScope.Installed=>"已安装软件", AppScope.Launchable=>"可启动应用", _=>"所有应用" },others);
         }
-        Foot.Text = $"{items.Count} 个应用";
+        RefreshSelection();
     }
 
     void Section(string label, List<Entry> entries)
     {
-        Page.Children.Add(Text(label,18,true));
+        var header=Row(Text(label,17,true), Text(entries.Count.ToString(),14,false,Muted));
+        header.Margin=new(3,5,0,0);
+        Page.Children.Add(header);
         var grid = new Grid { RowSpacing = 8, ColumnSpacing = 5 };
         var count = State.View == 1 ? 1 : Math.Clamp((int)(LibraryWidth/110),2,8);
         for(int i=0;i<count;i++) grid.ColumnDefinitions.Add(new());
@@ -55,32 +70,53 @@ public sealed partial class MainWindow
         {
             if (i%count == 0) grid.RowDefinitions.Add(new(){Height = GridLength.Auto});
             var app = entries[i];
-            bool selected = app == model.Selected;
-            var name = Text(app.ShortName,14,selected);
+            var name = Text(State.View == 1 ? app.Name : app.ShortName,14,State.View==1);
             name.MaxLines=2; name.TextTrimming = TextTrimming.CharacterEllipsis;
             FrameworkElement content;
             if (State.View == 1)
             {
-                var row = Pair(name,Text(State.Group(app),13,false,Muted));
+                var meta = new StackPanel { Spacing=3, VerticalAlignment=VerticalAlignment.Center };
+                meta.Children.Add(name);
+                var sub = Text(RowSubtitle(app),12,false,Muted);
+                sub.MaxLines=1; sub.TextTrimming=TextTrimming.CharacterEllipsis;
+                meta.Children.Add(sub);
                 var line = new Grid { ColumnSpacing=12 };
-                line.ColumnDefinitions.Add(new(){Width=GridLength.Auto}); line.ColumnDefinitions.Add(new());
-                line.Children.Add(AppIcon(app,32)); Grid.SetColumn(row,1); line.Children.Add(row); content=line;
+                line.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
+                line.ColumnDefinitions.Add(new());
+                line.Children.Add(AppIcon(app,39));
+                Grid.SetColumn(meta,1); line.Children.Add(meta);
+                if (LibraryWidth>390)
+                {
+                    line.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
+                    var badge=Text(RowValue(app),13,false,app.Missing ? Ink("D87530") : Muted);
+                    badge.MaxWidth=LibraryWidth > 520 ? 146 : 105;
+                    badge.MaxLines=1; badge.TextTrimming=TextTrimming.CharacterEllipsis;
+                    Grid.SetColumn(badge,2); line.Children.Add(badge);
+                }
+                content=line;
             }
             else
             {
                 name.TextAlignment = TextAlignment.Center;
                 var stack = new StackPanel { Spacing=9 };
                 stack.Children.Add(AppIcon(app, Math.Clamp(LibraryWidth/count*.54,46,77)));
-                stack.Children.Add(name); content=stack;
+                stack.Children.Add(name);
+                if(app.InstallOnly || app.Missing)
+                {
+                    var hint=Text(app.Missing ? "路径失效" : "仅安装记录",11,false,Muted);
+                    hint.TextAlignment=TextAlignment.Center;
+                    stack.Children.Add(hint);
+                }
+                content=stack;
             }
             var b=ButtonOf(content,()=>Select(app),app.Name,flat:true);
             b.HorizontalAlignment=Stretch; b.HorizontalContentAlignment=Stretch;
             b.VerticalAlignment=VerticalAlignment.Stretch;
             b.Padding = State.View==1 ? new(12,8,12,8) : new(4,14,4,12);
             b.CornerRadius = new(14);
-            if (selected) b.Background = Ink("5090EF",Dark?(byte)58:(byte)30);
-            BindAppMenu(b,app);
-            Grid.SetColumn(b,i%count); Grid.SetRow(b,i/count); grid.Children.Add(b);
+            if (!selectMode) BindAppMenu(b,app);
+            var view = WrapSelectable(app,b);
+            Grid.SetColumn(view,i%count); Grid.SetRow(view,i/count); grid.Children.Add(view);
         }
         Page.Children.Add(grid);
     }
@@ -89,8 +125,9 @@ public sealed partial class MainWindow
     long lastClick;
     void Select(Entry entry)
     {
+        if (SelectMultiple(entry)) return;
         long now = Environment.TickCount64;
-        if (model.Selected==entry && lastClickKey==entry.Key && now-lastClick < 500)
+        if (entry.CanOpen && model.Selected==entry && lastClickKey==entry.Key && now-lastClick < 500)
         {
             lastClickKey=null;
             Launch(entry);
@@ -99,12 +136,13 @@ public sealed partial class MainWindow
         (lastClickKey,lastClick)=(entry.Key,now);
         if(model.Selected==entry && details) return;
         model.Selected=entry;
-        details=true;
-        Render();
+        if (!details) { details=true; Render(); }
+        else RefreshSelection();
     }
 
     void Launch(Entry app)
     {
+        if (App.Smoke) throw new InvalidOperationException("Unexpected launch in test mode");
         ShellLibrary.Start(app);
         State.Record(app); Save();
         if (State.View!=2) RenderContent(false);
@@ -120,17 +158,33 @@ public sealed partial class MainWindow
             m.Click += (_,_) => Try(action);
             menu.Items.Add(m);
         }
-        Add("打开应用",()=>Launch(app));
-        foreach(var space in State.Spaces)
-            Add("固定到「"+space.Name+"」",()=> {space.Pin(app.Key); Save(); RenderContent(false); Notify($"已固定到「{space.Name}」");});
+        // Build workspace actions only for the item whose menu is actually opened.
+        menu.Opening += (_,_) =>
+        {
+            menu.Items.Clear();
+            if (app.CanOpen)
+            {
+                Add("打开应用",()=>Launch(app));
+                foreach(var space in State.Spaces)
+                    Add("固定到「"+space.Name+"」",()=>
+                    {
+                        space.Pin(app.Key);
+                        if (Save()) Notify($"已固定到「{space.Name}」");
+                        RenderContent(false);
+                    });
+            }
+            if (State.View!=2) Add("选择多个",()=>StartSelecting(app));
+            if (app.Install?.Removable==true) Add("在 Windows 中卸载…",()=>_ = OpenRemoval(app));
+        };
         b.ContextFlyout = menu;
     }
 
     void RenderInspector(Entry app, Tile? tile = null, List<Tile>? visible = null)
     {
-        Panel.Children.Add(AppIcon(app,98));
+        Panel.Children.Add(AppIcon(app,tile != null && editing ? 98 : 78));
         var title=Text(app.Name,20,true);
-        title.TextAlignment=TextAlignment.Center; Panel.Children.Add(title);
+        title.TextAlignment=TextAlignment.Center; title.MaxLines=3;
+        title.TextTrimming=TextTrimming.CharacterEllipsis; Panel.Children.Add(title);
         if (tile != null && editing && visible != null)
         {
             Panel.Children.Add(Rule());
@@ -171,38 +225,7 @@ public sealed partial class MainWindow
             Panel.Children.Add(ButtonOf("从布局移除",()=>{Space.Tiles.Remove(tile);Save();RenderContent(false);}));
             return;
         }
-        var group = Text(State.Group(app),14,false,Muted);
-        group.TextAlignment=TextAlignment.Center;
-        Panel.Children.Add(group);
-        var open=ButtonOf(Row(Glyph("\uE8A7",16),Text("打开应用")),()=>Launch(app),primary:true);
-        open.HorizontalAlignment=Stretch; open.Margin=new(0,6,0,2); open.Height=42; open.CornerRadius=new(14);
-        Panel.Children.Add(open); Panel.Children.Add(Rule());
-        Panel.Children.Add(Text("安装位置",14,false,Muted));
-        if (app.Target != null && Path.GetDirectoryName(app.Target) is string directory)
-        {
-            Panel.Children.Add(Pair(Text(directory,14),IconButton("\uE8C8","复制目录",()=>Copy(directory))));
-            Panel.Children.Add(ButtonOf(Row(Glyph("\uE8B7",17,Blue),Text("在文件夹中显示",14)),()=>
-            {
-                if (!Directory.Exists(directory)) throw new DirectoryNotFoundException("原目录已不存在。");
-                Process.Start(new ProcessStartInfo(directory){ UseShellExecute=true });
-            },flat:true));
-        }
-        else Panel.Children.Add(Text("由 Windows 管理，未提供路径",14,false,Muted));
-        Panel.Children.Add(Text("所属分组",14,false,Muted));
-        Panel.Children.Add(Choice(State.Groups.Append("未分组"),State.Group(app),value=>
-        {
-            State.Assignments[app.Key]=value;
-            Save();RenderContent(false);
-        },"所属分组"));
-        Panel.Children.Add(Rule());
-        if(app.Product is { } product)
-            Panel.Children.Add(ButtonOf(Row(Glyph("\uE774",16,Blue),Text("访问官网")),()=>ShellLibrary.OpenSite(product.Site),product.Site.Host,flat:true));
-        Panel.Children.Add(ButtonOf(Row(Glyph("\uE840",16,Blue),Text("固定到磁贴")),()=>_ = PinToSpace(app),flat:true));
-        if (app.Manual) Panel.Children.Add(ButtonOf("从应用库移除",()=>
-        {
-            State.Shortcuts.Remove(app.Key);
-            Save(); _ = Scan(); Notify("已移除快捷入口，原文件未改动。");
-        },flat:true));
+        RenderAppDetails(app);
     }
 
     static string TileColor(int index) => new[]{"359BFA","F57AA4","F7BF3E","40C77B","9E7DF6","688FEA"}[index%6];

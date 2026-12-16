@@ -6,7 +6,6 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using Velopack;
 using Velopack.Sources;
-using Windows.Storage.Pickers;
 using static Microsoft.UI.Xaml.HorizontalAlignment;
 
 namespace AppIsle;
@@ -18,7 +17,6 @@ public sealed partial class MainWindow
         .InformationalVersion.Split('+')[0];
     static bool Preview => VersionName.Contains('-');
     bool updating;
-    Product plan = Catalog.All[0];
     string drive = Path.GetPathRoot(Environment.SystemDirectory)!;
     EnvironmentVariableTarget scope = EnvironmentVariableTarget.User;
 
@@ -67,56 +65,6 @@ public sealed partial class MainWindow
             content=grid;
         }
         Page.Children.Add(new Border { Child=content,Padding=new(16,13,16,13),CornerRadius=new(13),Background=Surface });
-    }
-
-    void RenderCatalog()
-    {
-        Intro("按用途找软件","试试「解压文件」「聊天」「写代码」。点击官网按钮会在浏览器中打开开发者页面。");
-        var results = Catalog.All.Where(p=>p.Matches(Query)).ToList();
-        foreach(var p in results)
-        {
-            var site=ButtonOf(Row(Text("去官网",14),Glyph("\uE8A7",14)),()=>ShellLibrary.OpenSite(p.Site),p.Site.AbsoluteUri);
-            var preview=IconButton("\uE8B7","规划安装位置",()=>{plan=p; Navigate("安装管理");});
-            Info(p.Name,$"{p.Terms}  ·  {p.Site.Host}",Row(preview,site),"\uE774");
-        }
-        if(results.Count==0) Page.Children.Add(Text("清单中暂未收录。换个关键词试试。",15,false,Muted));
-        Foot.Text=$"收录 {results.Count} 款  ·  无付费排名，无第三方安装包";
-    }
-
-    void RenderInstall()
-    {
-        Intro("规划安装位置","选择根目录和应用，为安装向导准备目标路径。此页不会创建目录或运行安装包。");
-        Info("默认应用目录",string.IsNullOrEmpty(State.InstallRoot)?"尚未选择":State.InstallRoot,
-            ButtonOf("选择文件夹",()=>_ = PickRoot()),"\uE8B7");
-        var pick = Choice(Catalog.All.Select(p=>p.Name),plan.Name,name=>
-        {
-            plan=Catalog.All.First(p=>p.Name==name); RenderContent(false);
-        },"应用");
-        pick.Width=210;
-        Info("目标应用",plan.Site.Host,pick);
-        if(Directory.Exists(State.InstallRoot))
-        {
-            var folder=Path.Combine(State.InstallRoot,plan.Folder);
-            Info("建议路径",folder,ButtonOf("复制路径",()=>Copy(folder),primary:true),"\uE72E");
-        }
-        else if(State.InstallRoot.Length>0)Page.Children.Add(Text("该目录当前不可用，请重新选择。",14,false,Muted));
-        Info("在官方安装向导中确认","部分软件不支持自定义位置。若必须使用指定目录，请在向导中确认后再安装。配置和缓存可能仍保存在用户目录。",ButtonOf("去官网",()=>ShellLibrary.OpenSite(plan.Site)));
-        Foot.Text="仅规划路径，尚未接管安装进程";
-    }
-
-    async Task PickRoot()
-    {
-        try
-        {
-            var picker=new FolderPicker();
-            WinRT.Interop.InitializeWithWindow.Initialize(picker,WinRT.Interop.WindowNative.GetWindowHandle(this));
-            picker.FileTypeFilter.Add("*");
-            var folder=await picker.PickSingleFolderAsync();
-            if(folder==null) return;
-            _=Catalog.Plan(folder.Path,plan);
-            State.InstallRoot=folder.Path; Save();RenderContent(false);
-        }
-        catch(Exception ex){Notify(ex.Message,true);}
     }
 
     void RenderDirectories()

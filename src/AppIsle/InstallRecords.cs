@@ -1,0 +1,252 @@
+using AppIsle.Core;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using static Microsoft.UI.Xaml.HorizontalAlignment;
+
+namespace AppIsle;
+
+public sealed partial class MainWindow
+{
+    bool savingPlan;
+
+    bool WriteHistory(List<InstallRecord> next)
+    {
+        var previous=State.InstallHistory;
+        State.InstallHistory=next;
+        if(Save())return true;
+        State.InstallHistory=previous;
+        return false;
+    }
+
+    async Task StartPlan(bool open)
+    {
+        if(savingPlan || !inventoryReady)return;
+        if(readOnly) {Notify("当前无法保存计划，请重新打开归屿。",true);return;}
+        var item=plan;
+        var state=State;
+        var pending=State.InstallHistory.FirstOrDefault(r=>r.ProductId==item.Folder && r.Status==InstallStatus.Pending);
+        if(pending!=null){ShowRecord(pending);return;}
+        var path=InstallPaths.Resolve(State,item);
+        if(path.Root.Length>0 && path.Path==null){Notify(path.Error!,true);return;}
+        try
+        {
+            savingPlan=true;
+            Foot.Text="正在核对本机已有的版本…";
+            // Take a fresh baseline even if the library has been open for a long time.
+            var manual=State.Shortcuts.ToArray();
+            var entries=await ShellLibrary.OnSta(()=>ShellLibrary.Read(manual));
+            if(State!=state || plan!=item || CurrentPage!="安装管理" || installTab!=0)return;
+            if(InstallPaths.Resolve(State,item)!=path)
+            {
+                RenderContent(false);
+                Notify("目录已变化，请核对后重新保存。",true);return;
+            }
+            var before=entries.Select(a=>a.Install).OfType<Installation>();
+            var record=InstallJournal.Create(item,path.Root.Length==0?null:path,before);
+            if(!WriteHistory([record,..State.InstallHistory]))return;
+            ShowRecord(record);
+            if(open)Try(()=>OpenProduct(item));
+        }
+        catch(Exception ex){App.Log(ex);Notify("无法读取安装信息或保存计划，请刷新后重试。",true);}
+        finally
+        {
+            savingPlan=false;
+            if(CurrentPage=="安装管理" && installTab==0)RenderContent(false);
+        }
+    }
+
+    void ShowRecord(InstallRecord record)
+    {
+        selectedRecord=record.Id;
+        recordFilter=null;
+        ChangeInstallTab(2);
+    }
+
+    static string StatusName(InstallStatus? status)=>status switch
+    {
+        InstallStatus.Pending=>"待核对", InstallStatus.Detected=>"已检测到",
+        InstallStatus.Confirmed=>"手动确认", InstallStatus.Cancelled=>"已取消",
+        InstallStatus.Imported=>"本机补录", _=>"全部状态"
+    };
+
+    void RenderRecords()
+    {
+        var all=State.InstallHistory;
+        var records=all.Where(r=>recordFilter==null || recordFilter==r.Status).ToList();
+        var selected=records.FirstOrDefault(r=>r.Id==selectedRecord)??records.FirstOrDefault();
+        selectedRecord=selected?.Id;
+        var filter=ButtonOf(Row(Text(StatusName(recordFilter),13),Glyph("\uE70D",11)),()=>{},"筛选安装状态",flat:true);
+        var menu=new MenuFlyout();
+        foreach(var status in Enum.GetValues<InstallStatus>().Cast<InstallStatus?>().Prepend(null))
+            menu.Items.Add(Option(StatusName(status),recordFilter==status,()=>{recordFilter=status;RenderContent(true);}));
+        filter.Flyout=menu;
+        var import=ButtonOf(Row(Glyph("\uE710",14,Blue),Text("从本机补录",14,false,Blue)),
+            ()=>_ = ImportInstallation(),"从本机补录",flat:true);
+        Bar.Children.Add(Pair(import,filter));
+        Foot.Text=$"共 {all.Count} 条  ·  {all.Count(r=>r.Status==InstallStatus.Pending)} 条待核对  ·  仅保存在本机";
+        if(selected==null)
+        {
+            bool empty=all.Count==0;
+            var title=empty?"还没有安装记录":"此状态下没有记录";
+            Info(title,empty?"保存安装计划后，可在这里核对版本和位置。已安装的软件可从本机补录。":"可以换个状态看看。",glyph:"\uE81C");
+            Page.Children.Add(ButtonOf(empty?"创建安装计划":"显示全部记录",()=>
+            {
+                recordFilter=null;
+                ChangeInstallTab(empty?0:2);
+            },primary:true));
+            Panel.Children.Add(Text("哪些信息会被保存？",16,true));
+            Panel.Children.Add(Text("归屿会保存你创建的计划、版本变化和手动确认的信息。单独打开官网不会生成记录。",14,false,Muted));
+            return;
+        }
+        foreach(var record in records)
+        {
+            bool active=record.Id==selected.Id;
+            var product=Catalog.ById(record.ProductId);
+            var lines=new StackPanel{Spacing=4};
+            var status=StatusName(record.Status);
+            lines.Children.Add(Pair(TrimLine(Text(record.Name,15,true)),Tag(status,record.Status==InstallStatus.Pending)));
+            lines.Children.Add(TrimLine(Text(record.Created.ToLocalTime().ToString("yyyy-MM-dd  HH:mm")+
+                "  ·  "+(record.Version??record.Rule),13,false,Muted)));
+            var path=record.ActualPath??record.PlannedPath;
+            if(path!=null)lines.Children.Add(TrimLine(Text(path,13,false,record.PathMatches==false?Ink(Dark?"FFBD78":"AF5608"):Muted)));
+            var row=ButtonOf(Leading(product==null?Glyph("\uECAA",30,Blue):ProductBadge(product,44),lines),
+                ()=>{selectedRecord=record.Id;RenderContent(false);},record.Name+" · "+status,flat:true);
+            row.HorizontalAlignment=row.HorizontalContentAlignment=Stretch;
+            row.Padding=new(13,11,13,11);
+            row.CornerRadius=new(15);
+            row.Background=active?Ink("4A95FF",Dark?(byte)47:(byte)27):Surface;
+            Page.Children.Add(row);
+        }
+        RecordDetails(selected);
+    }
+
+    void RecordPath(string label,string? path,string fallback)
+    {
+        var title=Text(label,13,false,Muted);
+        if(path==null)Panel.Children.Add(title);
+        else Panel.Children.Add(Pair(title,IconButton("\uE8C8","复制"+label,()=>Copy(path))));
+        var text=Text(path??fallback,14,path!=null);
+        text.IsTextSelectionEnabled=true;
+        Panel.Children.Add(text);
+    }
+
+    void RecordDetails(InstallRecord record)
+    {
+        var product=Catalog.ById(record.ProductId);
+        Panel.Children.Add(Text(record.Name,19,true));
+        if(record.Domain.Length>0)Panel.Children.Add(Text(record.Domain,13,false,Muted));
+        if(record.Publisher!=null)Panel.Children.Add(Text(record.Publisher,13,false,Muted));
+        Panel.Children.Add(Tag(StatusName(record.Status),true));
+        Panel.Children.Add(Text("创建于 "+record.Created.ToLocalTime().ToString("yyyy-MM-dd HH:mm"),13,false,Muted));
+        if(record.Registered is { } registered)
+            Panel.Children.Add(Text("安装或维护日期  "+registered.ToString("yyyy-MM-dd"),13,false,Muted));
+        if(record.Finished is { } date && date!=record.Created)
+            Panel.Children.Add(Text("更新于 "+date.ToLocalTime().ToString("yyyy-MM-dd HH:mm"),13,false,Muted));
+        Panel.Children.Add(Rule());
+        if(record.Status!=InstallStatus.Imported)RecordPath("计划路径",record.PlannedPath,record.Rule);
+        if(record.PlannedPath!=null)Panel.Children.Add(Text(record.Rule,13,false,Muted));
+        if(record.Status==InstallStatus.Pending)
+        {
+            Panel.Children.Add(Text("安装完成后，核对是否新增了安装记录或版本发生变化。便携软件可手动确认。",13,false,Muted));
+            Panel.Children.Add(PrimaryAction("重新核对",()=>_ = Scan(),"\uE72C"));
+            if(product!=null)DetailAction("\uE8A7","前往官网",()=>OpenProduct(product));
+            DetailAction("\uE73E","手动确认安装",()=>_ = ConfirmInstallation(record));
+            DetailAction("\uE711","取消计划",()=>_ = RemoveRecord(record,true));
+        }
+        else
+        {
+            if(record.Status!=InstallStatus.Cancelled)
+            {
+                RecordPath("实际路径",record.ActualPath,record.Status==InstallStatus.Confirmed?"未填写位置":"系统未提供位置");
+                if(record.PathMatches is bool matches)
+                    Panel.Children.Add(Text(matches?"与计划路径一致":"实际位置与计划不同",13,true,
+                        matches?Ink(Dark?"62D49E":"08794D"):Ink(Dark?"FFBD78":"AF5608")));
+                Panel.Children.Add(Text("版本  "+(record.Version??"未提供"),14));
+                if(record.Status==InstallStatus.Detected)
+                    Panel.Children.Add(Text("来自 Windows 登记信息，自动更新也可能引起版本变化。",13,false,Muted));
+            }
+            if(product!=null)DetailAction("\uE896","重新规划",()=>PlanFor(product));
+        }
+        Panel.Children.Add(Rule());
+        DetailAction("\uE74D","删除这条记录",()=>_ = RemoveRecord(record,false));
+    }
+
+    async Task ImportInstallation()
+    {
+        var installed=model.Apps.Select(a=>a.Install).OfType<Installation>()
+            .DistinctBy(i=>i.Id,StringComparer.OrdinalIgnoreCase)
+            .OrderBy(i=>i.Name,StringComparer.CurrentCultureIgnoreCase).ToList();
+        if(installed.Count==0){Notify("还没有可补录的软件，请先按 F5 刷新。");return;}
+        var body=new StackPanel{Spacing=12};
+        body.Children.Add(Text("只保存你选中的一条 Windows 登记信息。现有的安装计划保持不变。",14));
+        var picker=new ComboBox{HorizontalAlignment=Stretch,ItemsSource=installed.Select(i=>
+            i.Name+(i.Version==null?"":"  ·  "+i.Version)).ToList(),SelectedIndex=0};
+        AutomationProperties.SetName(picker,"选择已安装的软件");
+        body.Children.Add(picker);
+        var preview=Text("",14,false,Muted);
+        body.Children.Add(preview);
+        void PreviewSelection()
+        {
+            if(picker.SelectedIndex<0)return;
+            var item=installed[picker.SelectedIndex];
+            preview.Text=(item.Publisher??"未提供发布者")+"\n"+(item.Location??"系统未提供安装位置");
+        }
+        picker.SelectionChanged+=(_,_)=>PreviewSelection();
+        PreviewSelection();
+        if(!await Confirm("从本机补录",body,"保存记录") || picker.SelectedIndex<0)return;
+        var record=InstallJournal.Import(installed[picker.SelectedIndex]);
+        if(InstallJournal.AlreadyImported(record,State.InstallHistory))
+        {
+            Notify("已补录过相同的软件和版本。");
+            return;
+        }
+        if(WriteHistory([record,..State.InstallHistory]))ShowRecord(record);
+    }
+
+    bool UpdateRecord(InstallRecord original,InstallRecord? replacement)
+    {
+        var next=State.InstallHistory.ToList();
+        int index=next.IndexOf(original);
+        if(index<0){Notify("记录已经变化，请重新查看。",true);return false;}
+        if(replacement==null)next.RemoveAt(index);else next[index]=replacement;
+        if(!WriteHistory(next))return false;
+        if(replacement!=null)recordFilter=null;
+        RenderContent(false);
+        return true;
+    }
+
+    async Task RemoveRecord(InstallRecord record,bool cancel)
+    {
+        if(!await Confirm(cancel?"取消这个计划？":"删除这条记录？",
+            Text(record.Name+(cancel?" 的计划将保留在已取消列表中。":" 的这条记录将从本机移除。")+
+                "此操作不会停止安装、卸载软件或删除文件。"),cancel?"确认取消计划":"删除记录"))return;
+        UpdateRecord(record,cancel?record.Finish(InstallStatus.Cancelled):null);
+    }
+
+    async Task ConfirmInstallation(InstallRecord record)
+    {
+        var body=new StackPanel{Spacing=10};
+        body.Children.Add(Text("确认已安装 "+record.Name+" 后再保存。实际位置和版本均可留空。",14));
+        var location=new TextBox{PlaceholderText="选择已有的安装文件夹"};
+        AutomationProperties.SetName(location,"实际安装位置");
+        body.Children.Add(Text("实际安装位置",14,true));
+        body.Children.Add(Pair(location,ButtonOf("浏览…",()=>_ = BrowseInto(location))));
+        var version=new TextBox{Header="版本",MaxLength=80};
+        body.Children.Add(version);
+        var error=Text("",13,false,Ink(Dark?"FFBD78":"AF5608"));
+        body.Children.Add(error);
+        var dialog=new ContentDialog{Title="手动确认安装",Content=body,XamlRoot=Root.XamlRoot,
+            RequestedTheme=Root.RequestedTheme,PrimaryButtonText="确认已安装",CloseButtonText="取消"};
+        string? actual=null;
+        dialog.PrimaryButtonClick+=(_,args)=>
+        {
+            try { actual=string.IsNullOrWhiteSpace(location.Text)?null:InstallPaths.ValidateRoot(location.Text); }
+            catch(Exception ex){args.Cancel=true;error.Text=ex.Message;}
+        };
+        try {if(await dialog.ShowAsync()!=ContentDialogResult.Primary)return;}
+        catch(System.Runtime.InteropServices.COMException){return;}
+        UpdateRecord(record,record.Finish(InstallStatus.Confirmed,actual,
+            string.IsNullOrWhiteSpace(version.Text)?null:version.Text.Trim()));
+    }
+}

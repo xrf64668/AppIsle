@@ -85,9 +85,20 @@ public sealed partial class MainWindow : Window
             if (resizeKey != WidthKey) Render();
         };
         Root.ActualThemeChanged += (_,_) => { if(ready) Render(); };
-        Search.TextChanged += (_,_) => { if (ready) { selection.Clear(); RenderContent(true); } };
+        Search.TextChanged += (_,_) =>
+        {
+            if (!ready) return;
+            if (CurrentPage=="找软件") focusedProduct=null;
+            selection.Clear();
+            RenderContent(true);
+        };
         SetupLibraryInput();
-        BindKey(VirtualKey.K, VirtualKeyModifiers.Control, () => { Search.Focus(FocusState.Programmatic); Search.SelectAll(); });
+        BindKey(VirtualKey.K, VirtualKeyModifiers.Control, () =>
+        {
+            if(CurrentPage=="安装管理")Navigate("找软件");
+            Search.Focus(FocusState.Programmatic);
+            Search.SelectAll();
+        });
         BindKey(VirtualKey.F5, VirtualKeyModifiers.None, () => _ = Scan());
         BindKey(VirtualKey.Escape, VirtualKeyModifiers.None, () =>
         {
@@ -252,6 +263,7 @@ public sealed partial class MainWindow : Window
             if (generation != scanGeneration) return;
             StopSelecting();
             model.Apps = entries;
+            RefreshInstallations(entries);
             State.SeedSpaces(entries);
             if (State.Spaces.Count == 0) State.Spaces.Add(new() {Name="日常"});
             State.SpaceIndex = Math.Clamp(State.SpaceIndex, 0, State.Spaces.Count - 1);
@@ -326,6 +338,11 @@ public sealed partial class MainWindow : Window
     {
         StopSelecting();
         libraryQuery = State.View==2 ? new() : previous ?? new();
+        if (name=="找软件" && previous==null)
+        {
+            catalogCategory=null;
+            catalogScope=0;
+        }
         model.PageName = name;
         Search.Text = search;
         Render();
@@ -385,10 +402,10 @@ public sealed partial class MainWindow : Window
         History.Children.Add(back); History.Children.Add(forward);
         History.Visibility = Root.ActualWidth < 1040 ? Visibility.Collapsed : Visibility.Visible;
         Views.Children.Clear(); Actions.Children.Clear(); Tools.Children.Clear();
-        Search.Width = Root.ActualWidth < 1040 ? 146 : 198;
+        Search.Width = CurrentPage=="找软件" ? Math.Min(330, Root.ActualWidth*.30) : Root.ActualWidth < 1040 ? 146 : 198;
         SearchBox.Visibility = CurrentPage is "设置" or "安装管理" ? Visibility.Collapsed : Visibility.Visible;
         Search.PlaceholderText = CurrentPage switch {
-            "找软件"=>"搜索软件或用途","目录整理"=>"搜索目录","环境变量"=>"搜索 PATH",_=>"搜索应用"};
+            "找软件"=>"搜索名称、用途或官网域名","目录整理"=>"搜索目录","环境变量"=>"搜索 PATH",_=>"搜索应用"};
         if (IsLibrary)
         {
             if (IsGroup && CurrentPage != "未分组")
@@ -410,7 +427,7 @@ public sealed partial class MainWindow : Window
             Actions.Children.Add(IconButton("\uE710","添加本地应用",()=>_ = AddApp()));
             Tools.Children.Add(IconButton("\uE946","切换详情",()=>{details=!details;Render();},details));
         }
-        bool inspector = IsLibrary && details;
+        bool inspector = IsLibrary && details || CurrentPage is "找软件" or "安装管理";
         DetailColumn.Width = new(inspector ? Math.Clamp(Root.ActualWidth * .252,232,340) : 0);
         Inspector.Visibility = inspector ? Visibility.Visible : Visibility.Collapsed;
         RenderContent(false);
@@ -426,6 +443,7 @@ public sealed partial class MainWindow : Window
         Page.Children.Clear(); Panel.Children.Clear(); Bar.Children.Clear();
         Foot.Text = "";
         if (top) Viewer.ChangeView(null,0,null,true);
+        if (!IsLibrary) DetailViewer.ChangeView(null,0,null,true);
         if (IsLibrary) RenderLibrary();
         else switch (CurrentPage)
         {

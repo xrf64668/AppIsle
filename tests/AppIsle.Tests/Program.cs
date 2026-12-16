@@ -135,4 +135,5 @@ finally
     Directory.Delete(temp);
 }
 InventoryChecks.Run(Check);
+InstallChecks.Run(Check);
 Console.WriteLine($"{passed} checks passed.");

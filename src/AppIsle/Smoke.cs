@@ -1,3 +1,9 @@
+using AppIsle.Core;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Automation.Provider;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using System.Runtime.InteropServices.WindowsRuntime;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Graphics.Imaging;
@@ -7,6 +13,30 @@ namespace AppIsle;
 
 public sealed partial class MainWindow
 {
+    // Exercise WinUI's actual form validation and commit handlers inside the isolated test window.
+    async Task SubmitDialog(Task operation,params string[] fields)
+    {
+        static IEnumerable<DependencyObject> Walk(DependencyObject root)
+        {
+            yield return root;
+            for(int i=0;i<VisualTreeHelper.GetChildrenCount(root);i++)
+                foreach(var node in Walk(VisualTreeHelper.GetChild(root,i)))yield return node;
+        }
+        await Task.Delay(450);
+        var controls=VisualTreeHelper.GetOpenPopupsForXamlRoot(Root.XamlRoot)
+            .Where(p=>p.Child!=null).SelectMany(p=>Walk(p.Child)).ToList();
+        if(fields.Length>0)
+        {
+            var inputs=controls.OfType<TextBox>().Where(t=>t.ActualWidth>0).ToList();
+            if(inputs.Count!=fields.Length)throw new InvalidOperationException($"Expected {fields.Length} dialog fields, found {inputs.Count}");
+            for(int i=0;i<fields.Length;i++)inputs[i].Text=fields[i];
+        }
+        await Task.Delay(120);
+        var save=controls.OfType<Button>().Single(b=>b.Name=="PrimaryButton" && b.IsEnabled);
+        ((IInvokeProvider)new ButtonAutomationPeer(save).GetPattern(PatternInterface.Invoke)).Invoke();
+        await operation.WaitAsync(TimeSpan.FromSeconds(4));
+    }
+
     // Standalone test mode uses an isolated database and never starts an app or updater.
     async Task SmokeTest()
     {
@@ -17,6 +47,12 @@ public sealed partial class MainWindow
             {
                 await Task.Delay(350);
                 if (string.IsNullOrWhiteSpace(capture)) return;
+                if(CurrentPage=="安装管理" && Nav.Children[2] is Button navigation)
+                {
+                    navigation.Focus(FocusState.Pointer);
+                    Notice.IsOpen=false;
+                    await Task.Delay(150);
+                }
                 Directory.CreateDirectory(capture);
                 var bitmap=new RenderTargetBitmap();
                 await bitmap.RenderAsync(Root);
@@ -78,18 +114,80 @@ public sealed partial class MainWindow
             Search.Text="火狐";
             SetQuery(new(AppIsle.Core.AppScope.Installed,AppIsle.Core.AppOrder.Name));
             Navigate("找软件");
-            if(Query!="火狐" || Page.Children.Count!=1)throw new InvalidOperationException("Library search handoff failed");
+            if(Query!="火狐" || CatalogResults().Single().Folder!="Firefox")throw new InvalidOperationException("Library search handoff failed");
             Search.Text="vscode";
             Traverse(-1);
             if(Query!="火狐" || !IsLibrary || libraryQuery.Scope!=AppIsle.Core.AppScope.Installed ||
                 libraryQuery.Order!=AppIsle.Core.AppOrder.Name)throw new InvalidOperationException("Back search failed");
             Traverse(1);
-            if(Query!="vscode" || CurrentPage!="找软件" || Page.Children.Count!=1)throw new InvalidOperationException("Forward search failed");
+            if(Query!="vscode" || CurrentPage!="找软件" || CatalogResults().Single().Folder!="VSCode")throw new InvalidOperationException("Forward search failed");
             Search.Text="解压文件";
             await Capture("search");
             if(Page.Children.Count<2)throw new InvalidOperationException("Search failed");
-            Navigate("安装管理");
-            await Task.Delay(150);
+            Search.Text="";
+            await Capture("discovery");
+            Search.Text="Python";
+            await Capture("python");
+            if(focusedProduct?.Folder!="Python")throw new InvalidOperationException("Selection failed");
+            var python=focusedProduct;
+            State.SavedProducts.Add(python.Folder);
+            catalogScope=1;
+            RenderContent(true);
+            if(CatalogResults().Single()!=python)throw new InvalidOperationException("Favorites failed");
+            PlanFor(python);
+            await Capture("plan");
+            var categoryRoot=Environment.GetEnvironmentVariable("APPISLE_TEST_ROOT")??App.DataPath;
+            await SubmitDialog(EditRule(category:python.Category),categoryRoot);
+            await SubmitDialog(EditRule(python),"","Python SDK");
+            if(store.Load().ProductRules[python.Folder].Root!=null)throw new InvalidOperationException("Rule inheritance failed");
+            ChangeInstallTab(1);
+            await Capture("rules");
+            ChangeInstallTab(0);
+            await Capture("custom");
+            await StartPlan(false);
+            var record=State.InstallHistory.Single();
+            if(record.PlannedPath!=InstallPaths.Target(categoryRoot,"Python SDK") || record.Status!=InstallStatus.Pending ||
+                installTab!=2 || store.Load().InstallHistory.Single().Id!=record.Id)
+                throw new InvalidOperationException("Plan persistence failed");
+            ChangeInstallTab(0);
+            await StartPlan(false);
+            if(State.InstallHistory.Count!=1 || installTab!=2)throw new InvalidOperationException("Duplicate pending plan");
+            if(!UpdateRecord(record,record.Finish(InstallStatus.Cancelled)) || UpdateRecord(record,null))
+                throw new InvalidOperationException("Stale changes must not overwrite newer records");
+            Notice.IsOpen=false;
+            if(!UpdateRecord(State.InstallHistory.Single(),null))throw new InvalidOperationException("History removal failed");
+            State.InstallRoot="";
+            State.CategoryRoots.Clear();
+            State.ProductRules.Clear();
+            PlanFor(Catalog.ById("VSCode")!);
+            await StartPlan(false);
+            if(State.InstallHistory.Single().PlannedPath!=null)throw new InvalidOperationException("Installer default failed");
+            var fixture=new Installation("demo","7-Zip","1.0");
+            var imported=InstallJournal.Import(fixture);
+            var pending=InstallJournal.Create(python,InstallPaths.Resolve(new(){InstallRoot=categoryRoot},python),[]);
+            WriteHistory([pending,imported,..State.InstallHistory]);
+            RefreshInstallations([new("demo","Python",null){Install=new("test","Python","3.13",Location:pending.PlannedPath)}]);
+            var detected=store.Load().InstallHistory.First();
+            if(detected.Status!=InstallStatus.Detected || detected.PathMatches!=true)
+                throw new InvalidOperationException("Automatic reconciliation failed");
+            RefreshInstallations(model.Apps);
+            ShowRecord(detected);
+            Notice.IsOpen=false;
+            await Capture("records");
+            recordFilter=InstallStatus.Imported;
+            RenderContent(true);
+            if(selectedRecord!=imported.Id || Page.Children.Count!=1)throw new InvalidOperationException("Record filter failed");
+            var manual=State.InstallHistory.Single(r=>r.Status==InstallStatus.Pending);
+            ShowRecord(manual);
+            await SubmitDialog(ConfirmInstallation(manual),App.DataPath,"1.0");
+            if(store.Load().InstallHistory.Single(r=>r.Id==manual.Id).Status!=InstallStatus.Confirmed)
+                throw new InvalidOperationException("Manual confirmation failed");
+            var library=model.Apps;
+            model.Apps=[new("demo","Example",null){Install=new("demo","Example","2.0")}];
+            await SubmitDialog(ImportInstallation());
+            model.Apps=library;
+            if(store.Load().InstallHistory.First() is not {Name:"Example", Status:InstallStatus.Imported})
+                throw new InvalidOperationException("Import failed");
             Navigate("环境变量"); await Task.Delay(150);
             Navigate("目录整理"); await Task.Delay(150);
             Navigate("设置"); State.Theme="深色"; SetTheme();

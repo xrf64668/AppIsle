@@ -3,6 +3,14 @@ namespace AppIsle.Core;
 public sealed record Product(string Name, string Terms, string Group, string Url, string Folder, params string[] Aliases)
 {
     public Uri Site { get; } = new(Url);
+    public string Category => Folder switch
+    {
+        "WeChat" or "QQ" or "Teams" or "TencentMeeting" or "Feishu" or "DingTalk" or "Thunderbird" => "沟通协作",
+        "Edge" or "Chrome" or "Firefox" or "Brave" => "浏览器",
+        "7-Zip" or "PeaZip" or "PowerToys" or "Everything" or "ShareX" => "实用工具",
+        "Python" or "NodeJS" or "dotnet" or "Java" or "Go" or "Rust" => "开发环境",
+        _ => Group
+    };
     public bool Matches(string text) => Matches(text, Group);
     internal bool Matches(string text, string group) =>
         SearchText.Matches(text, Name, Terms, group, Site.Host, Folder, string.Join(" ", Aliases), SearchText.LocalTerms(Name));
@@ -17,7 +25,7 @@ internal static class SearchText
     {
         var query = input.Trim();
         if (query.Length == 0) return true;
-        var normalized = Compact(query);
+        var normalized = query.Contains('+') || query.Contains('#') ? "" : Compact(query);
         return fields.Any(field => field.Contains(query, StringComparison.OrdinalIgnoreCase) ||
             (normalized.Length > 0 && Compact(field).Contains(normalized, StringComparison.OrdinalIgnoreCase)));
     }
@@ -44,13 +52,13 @@ public static class Catalog
         new("QQ","聊天 通讯 传文件","办公学习","https://im.qq.com/","QQ"),
         new("Microsoft Edge","浏览器 上网","办公学习","https://www.microsoft.com/edge/download","Edge","Edge"),
         new("Google Chrome","谷歌浏览器 上网","办公学习","https://www.google.com/chrome/","Chrome","Chrome"),
-        new("Firefox","火狐浏览器 上网","办公学习","https://www.mozilla.org/firefox/","Firefox","Mozilla Firefox"),
-        new("Visual Studio Code","写代码 编程 编辑器","开发工具","https://code.visualstudio.com/download","VSCode","VS Code","VSCode"),
+        new("Firefox","火狐浏览器 上网","办公学习","https://www.firefox.com/","Firefox","Mozilla Firefox"),
+        new("Visual Studio Code","写代码 编程 编辑器","开发工具","https://code.visualstudio.com/download","VSCode","VS Code","VSCode","Microsoft Visual Studio Code"),
         new("Git","版本控制 代码管理","开发工具","https://git-scm.com/downloads/win","Git","Git Bash","Git GUI","Git CMD"),
         new("Python","脚本 编程","开发工具","https://www.python.org/downloads/windows/","Python"),
         new("Node.js","JavaScript 开发 运行环境","开发工具","https://nodejs.org/en/download","NodeJS"),
         new("PowerToys","窗口布局 效率工具","开发工具","https://learn.microsoft.com/windows/powertoys/","PowerToys","Microsoft PowerToys"),
-        new("GitHub Desktop","版本控制 代码仓库","开发工具","https://desktop.github.com/","GitHubDesktop"),
+        new("GitHub Desktop","版本控制 代码仓库","开发工具","https://github.com/apps/desktop","GitHubDesktop"),
         new("Obsidian","笔记 写作 知识库","办公学习","https://obsidian.md/download","Obsidian"),
         new("Notion","笔记 协作 文档","办公学习","https://www.notion.com/desktop","Notion"),
         new("Figma","界面设计 原型","设计创作","https://www.figma.com/downloads/","Figma"),
@@ -59,17 +67,63 @@ public static class Catalog
         new("VLC","看视频 播放器 影音","影音娱乐","https://www.videolan.org/vlc/","VLC","VLC media player"),
         new("网易云音乐","听歌 播放音乐","影音娱乐","https://music.163.com/#/download","CloudMusic","CloudMusic"),
         new("Spotify","听歌 播放音乐","影音娱乐","https://www.spotify.com/download/windows/","Spotify","Spotify Music"),
-        new("Steam","游戏","影音娱乐","https://store.steampowered.com/about/","Steam")
+        new("Steam","游戏","影音娱乐","https://store.steampowered.com/about/","Steam"),
+        new("LibreOffice","办公套件 · 文档 表格 演示 Word Excel PPT","办公学习","https://www.libreoffice.org/download/","LibreOffice"),
+        new("WPS Office","金山办公 · 文档 表格 演示 PDF","办公学习","https://www.wps.cn/","WPS","WPS"),
+        new("SumatraPDF","轻量阅读 · PDF 电子书 EPUB","办公学习","https://www.sumatrapdfreader.org/download-free-pdf-viewer","SumatraPDF","Sumatra PDF"),
+        new("Zotero","论文管理 · 参考文献 引用","办公学习","https://www.zotero.org/download/","Zotero"),
+        new("Microsoft Teams","团队聊天 · 在线会议 协作","办公学习","https://www.microsoft.com/microsoft-teams/download-app","Teams","Teams"),
+        new("腾讯会议","视频会议 · 远程协作 屏幕共享","办公学习","https://meeting.tencent.com/download/","TencentMeeting","Tencent Meeting"),
+        new("飞书","团队沟通 · 在线文档 日历","办公学习","https://www.feishu.cn/download","Feishu","Feishu"),
+        new("钉钉","团队沟通 · 考勤 在线会议","办公学习","https://www.dingtalk.com/download","DingTalk","DingTalk"),
+        new("Thunderbird","电子邮件 · 邮箱 日历","办公学习","https://www.thunderbird.net/","Thunderbird","Mozilla Thunderbird"),
+        new("Brave","浏览器 · 上网 隐私浏览","办公学习","https://brave.com/download/","Brave","Brave Browser"),
+        new("Everything","本地搜索 · 快速查找文件","办公学习","https://www.voidtools.com/downloads/","Everything"),
+        new("ShareX","截图 · 录屏 屏幕捕获","办公学习","https://getsharex.com/downloads","ShareX"),
+        new("PowerShell","命令行 · 脚本 自动化","开发工具","https://learn.microsoft.com/powershell/scripting/install/install-powershell-on-windows","PowerShell"),
+        new(".NET SDK","微软开发环境 · C# CSharp dotnet","开发工具","https://dotnet.microsoft.com/download","dotnet","Microsoft .NET SDK"),
+        new("Eclipse Temurin","Java 开发环境 · OpenJDK JDK","开发工具","https://adoptium.net/temurin/releases/","Java","Eclipse Temurin JDK"),
+        new("Go","编程语言 · Golang 开发环境","开发工具","https://go.dev/dl/","Go","Go Programming Language"),
+        new("Rust","编程语言 · Rustup Cargo 开发环境","开发工具","https://rustup.rs/","Rust","Rustup"),
+        new("Visual Studio","集成开发环境 · C++ C# IDE","开发工具","https://visualstudio.microsoft.com/downloads/","VisualStudio"),
+        new("IntelliJ IDEA","代码编辑器 · Java Kotlin IDE","开发工具","https://www.jetbrains.com/idea/download/","IntelliJIDEA"),
+        new("PyCharm","代码编辑器 · Python IDE","开发工具","https://www.jetbrains.com/pycharm/download/","PyCharm"),
+        new("Sublime Text","文本编辑 · 写代码","开发工具","https://www.sublimetext.com/download","SublimeText"),
+        new("Android Studio","安卓应用开发 · Kotlin IDE","开发工具","https://developer.android.com/studio","AndroidStudio"),
+        new("GIMP","修图 · 图像编辑 照片处理","设计创作","https://www.gimp.org/downloads/","GIMP"),
+        new("Inkscape","矢量绘图 · SVG 插画","设计创作","https://inkscape.org/release/","Inkscape"),
+        new("OBS Studio","录屏 · 直播 视频录制","影音娱乐","https://obsproject.com/download","OBS","OBS Studio (64bit)"),
+        new("Audacity","录音 · 音频剪辑 音乐编辑","影音娱乐","https://www.audacityteam.org/download/windows/","Audacity"),
+        new("HandBrake","视频转码 · 压缩视频","影音娱乐","https://handbrake.fr/downloads.php","HandBrake"),
+        new("Kdenlive","视频剪辑 · 剪视频","影音娱乐","https://kdenlive.org/download/","Kdenlive")
     ];
+
+    public static IReadOnlyList<string> Categories { get; } =
+        ["办公学习", "沟通协作", "浏览器", "实用工具", "开发工具", "开发环境", "设计创作", "影音娱乐"];
+
+    public static Product? ById(string id) => All.FirstOrDefault(p=>p.Folder==id);
+
+    // Broad search terms never influence which URL can be opened or which package is tracked.
+    public static IEnumerable<Product> Search(string query, string? category = null)
+    {
+        var input = query.Trim();
+        foreach(var suffix in new[]{"官方下载","官网下载","官网","下载"})
+            if(input.Length > suffix.Length && input.EndsWith(suffix,StringComparison.Ordinal))
+            { input = input[..^suffix.Length].TrimEnd(); break; }
+        var exact = ForName(input);
+        var words = input.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        bool Match(Product p, string term) => p.Matches(term,p.Category);
+        return All.Where(p => (category == null || p.Category == category) &&
+            (Match(p, input) || words.All(word => Match(p, word))))
+            .OrderBy(p => input.Length == 0 ? 0 :
+                p == exact || p.Folder.Equals(input, StringComparison.OrdinalIgnoreCase) ? 0 :
+                p.Name.StartsWith(input, StringComparison.OrdinalIgnoreCase) ? 1 :
+                p.Name.Contains(input, StringComparison.OrdinalIgnoreCase) ? 2 : 3);
+    }
 
     public static Product? ForName(string name) => All.FirstOrDefault(p =>
         p.Name.Equals(name, StringComparison.OrdinalIgnoreCase) ||
         p.Aliases.Contains(name, StringComparer.OrdinalIgnoreCase));
 
-    public static string Plan(string root, Product product)
-    {
-        if (!Path.IsPathFullyQualified(root) || !Path.Exists(root) || !Directory.Exists(root))
-            throw new DirectoryNotFoundException("请先选择现有的应用目录。");
-        return Path.Combine(root, product.Folder);
-    }
+    public static string Plan(string root, Product product) => InstallPaths.Target(root, product.Folder);
 }

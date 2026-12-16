@@ -107,6 +107,11 @@ public sealed partial class MainWindow
             stages.Children.Add(Text(names[i],12,step==i,i<=step?Blue:Muted));
         }
         var percent=Text(downloading && downloadPercent>=0?downloadPercent+"%":"",12,true,Blue);
+        if(!downloading && runningJob?.Id==record.Id)
+        {
+            activityRow=percent;
+            percent.Text=InstallMonitor.DisplayTime(DateTimeOffset.Now-(record.Started??record.Created));
+        }
         var caption=Pair(stages,percent);caption.Margin=new(0,7,0,0);
         lines.Children.Add(caption);
         var bar=new ProgressBar{IsIndeterminate=!downloading || downloadPercent<0,Value=Math.Max(0,downloadPercent),
@@ -118,12 +123,12 @@ public sealed partial class MainWindow
 
     void ActiveActions(InstallRecord record)
     {
+        RunningDetails(record);
         if(record.Status==InstallStatus.Downloading && setupCancellation!=null)
         {
             var token=setupCancellation;
             Panel.Children.Add(ButtonOf("取消下载",()=>{if(runningJob?.Status==InstallStatus.Downloading)token.Cancel();}));
         }
-        else Panel.Children.Add(Text("请保持归屿打开，安装结束后将自动核对。",13,false,Muted));
     }
 
     bool SaveStage(InstallRecord record)
@@ -132,8 +137,10 @@ public sealed partial class MainWindow
         if(!WriteHistory(next))return false;
         bool first=runningJob==null;
         runningJob=record;
+        TrackStage(record);
         if(first && CurrentPage=="安装管理")ShowRecord(record);
         else if(CurrentPage=="安装管理")RenderContent(false);
+        else UpdateTaskBanner();
         return true;
     }
 
@@ -176,6 +183,7 @@ public sealed partial class MainWindow
         catch(Exception ex){Notify(ex.Message,true);}
         finally
         {
+            StopTracking();
             setupCancellation=null;
             runningJob=null;
             downloadBar=null;

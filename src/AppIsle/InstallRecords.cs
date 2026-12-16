@@ -160,8 +160,13 @@ public sealed partial class MainWindow
         {
             Panel.Children.Add(Text($"智能安装  ·  {record.InstallerVersion}  ·  {record.Platform}",13,false,Muted));
             if(record.PackageId!=null)Panel.Children.Add(Text("WinGet  ·  "+record.PackageId,13,false,Muted));
-            if(record.Message!=null)Panel.Children.Add(Text(record.Message,14));
             if(record.InProgress)ActiveActions(record);
+            else
+            {
+                if(record.Message!=null)Panel.Children.Add(Text(record.Message,14));
+                if(record.Started is { } start && record.Finished is { } end)
+                    Panel.Children.Add(Text("共用时  "+InstallMonitor.DisplayTime(end-start),13,false,Muted));
+            }
         }
         Panel.Children.Add(Text("创建于 "+record.Created.ToLocalTime().ToString("yyyy-MM-dd HH:mm"),13,false,Muted));
         if(record.Registered is { } registered)

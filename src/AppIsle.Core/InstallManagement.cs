@@ -75,7 +75,8 @@ public sealed record InstallRecord(
     InstallStatus Status = InstallStatus.Pending, DateTimeOffset? Finished = null,
     string? ActualPath = null, string? Version = null, DateOnly? Registered = null, string? Publisher = null,
     string? InstallerVersion = null, string? PackageHash = null, string? Platform = null,
-    int? ExitCode = null, string? Message = null, string? PackageId = null, string? PackageName = null)
+    int? ExitCode = null, string? Message = null, string? PackageId = null, string? PackageName = null,
+    DateTimeOffset? Started = null)
 {
     [JsonIgnore]
     public bool InProgress => Status is InstallStatus.Downloading or InstallStatus.Installing or InstallStatus.Verifying;

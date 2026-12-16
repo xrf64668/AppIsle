@@ -462,6 +462,7 @@ public sealed partial class MainWindow : Window
 
     void RenderContent(bool top)
     {
+        ClearProgressLabels();
         CancelMarquee();
         itemViews.Clear();
         tileDrag?.Detach();
@@ -469,6 +470,7 @@ public sealed partial class MainWindow : Window
         iconHosts.Clear();
         Page.Children.Clear(); Panel.Children.Clear(); Bar.Children.Clear();
         if(transfer!=null)RenderTransfer();
+        taskBanner=null;
         Foot.Text = "";
         if (top) Viewer.ChangeView(null,0,null,true);
         if (!IsLibrary) DetailViewer.ChangeView(null,0,null,true);
@@ -481,5 +483,6 @@ public sealed partial class MainWindow : Window
             case "环境变量": RenderEnvironment(); break;
             case "设置": RenderSettings(); break;
         }
+        UpdateTaskBanner();
     }
 }

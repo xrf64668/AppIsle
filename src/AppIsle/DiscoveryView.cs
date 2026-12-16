@@ -130,11 +130,14 @@ public sealed partial class MainWindow
         else throw new InvalidOperationException("请重新查询项目主页。");
     }
 
+    bool SupportsSmart(Product item)=>InstallerCatalog.Native(item.Folder)!=null ||
+        sources.GetValueOrDefault(item.Folder)?.CanInstall==true;
+
     List<Product> CatalogResults() => Catalog.Search(Query,catalogCategory).Where(p=>catalogScope switch
     {
         1=>State.SavedProducts.Contains(p.Folder),
         2=>OnDevice(p).Count>0,
-        3=>InstallerCatalog.Native(p.Folder)!=null,
+        3=>SupportsSmart(p),
         _=>true
     }).ToList();
 
@@ -200,7 +203,7 @@ public sealed partial class MainWindow
                 go.Background=active && !Dark ? White : Surface;
                 var actions=Row();
                 if (OnDevice(product).Count>0 && LibraryWidth>460) actions.Children.Add(Tag("已安装"));
-                else if(InstallerCatalog.Native(product.Folder)!=null && LibraryWidth>480) actions.Children.Add(Tag("智能安装",true));
+                else if(SupportsSmart(product) && LibraryWidth>480) actions.Children.Add(Tag("智能安装",true));
                 actions.Children.Add(go);
                 var select=ButtonOf(label,()=>{focusedProduct=product;RenderContent(false);},
                     product.Name+" · 查看详情",flat:true);
@@ -248,7 +251,7 @@ public sealed partial class MainWindow
             }
             RenderContent(false);
         },saved);
-        var installLabel=InstallerCatalog.Native(product.Folder)!=null && OnDevice(product).Count==0?"智能安装":"规划安装";
+        var installLabel=SupportsSmart(product) && OnDevice(product).Count==0?"智能安装":"规划安装";
         var install=ButtonOf(Row(Glyph("\uE896",15,Blue),Text(installLabel,14)),()=>PlanFor(product));
         install.HorizontalAlignment=Stretch;
         AutomationProperties.SetName(install,installLabel);

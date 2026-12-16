@@ -87,6 +87,13 @@ static class SmartChecks
             state.ProductRules[python.Folder]=new(null,leaf);
             check(Reject(()=>ticket.Check(state,true)),"prevent overwrite of installed application");
             var baseline=ticket.Begin(null);
+            var running=baseline with {Status=InstallStatus.Installing};
+            check(InstallMonitor.Observe(running,()=>throw new Exception("registry read too early"))==InstallActivity.Preparing,
+                "no expensive registration lookup before the target exists");
+            check(InstallMonitor.DisplayTime(TimeSpan.FromSeconds(128))=="02:08" &&
+                InstallMonitor.DisplayTime(TimeSpan.FromSeconds(3601))=="1:00:01","elapsed time does not wrap after an hour");
+            check(ticket.Begin(pending with {Created=DateTimeOffset.Now.AddDays(-2)}) is {Started:{ } started}
+                && started>DateTimeOffset.Now.AddMinutes(-1),"a pending plan starts its timer only when installation starts");
             check(SmartInstall.Interrupted(baseline,[]).Status==InstallStatus.Cancelled &&
                 SmartInstall.Interrupted(baseline with { Status=InstallStatus.Installing },[]).Status==InstallStatus.NeedsReview,
                 "interrupted download and interrupted process have distinct results");
@@ -120,6 +127,7 @@ static class SmartChecks
                 File.WriteAllText(Path.Combine(target,"unrelated.txt"),"keep");
             };
             var occupied=await InstallEngine.Run(ticket,state,null,runtime,Commit,default);
+            check(InstallMonitor.Observe(running,()=>[])==InstallActivity.Writing,"files in target are not a completed installation");
             check(occupied.Status==InstallStatus.Failed && runtime.Launches==0 && Reject(()=>Create()) &&
                 File.ReadAllText(Path.Combine(target,"unrelated.txt"))=="keep","recheck directory after download, preserve content");
             File.Delete(Path.Combine(target,"unrelated.txt"));
@@ -128,6 +136,11 @@ static class SmartChecks
                 "registration without a program is insufficient");
             var exe=Path.Combine(target,ticket.Recipe.Executable);
             File.WriteAllText(exe,"test marker");
+            check(InstallMonitor.Observe(running,()=>[])==InstallActivity.ProgramPresent,"program written while installer still running");
+            check(InstallMonitor.Observe(running,()=>[Installed(target)])==InstallActivity.Registered &&
+                running.InProgress && running.ExitCode==null,"registration does not end the running job");
+            check(InstallMonitor.Observe(running,()=>[Installed(other)])==InstallActivity.DifferentFolder,
+                "early mismatch only reports evidence");
             check(SmartInstall.Interrupted(verifying,[Installed(target)]).Status==InstallStatus.Verified &&
                 SmartInstall.Interrupted(verifying,[Installed(other)]).Status==InstallStatus.Mismatch,
                 "resume verification from recorded exit without launching again");

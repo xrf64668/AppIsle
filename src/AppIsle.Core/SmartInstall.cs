@@ -70,14 +70,14 @@ public sealed record InstallTicket(Product Product, Installer Recipe, Payload Pa
         var record=InstallJournal.Create(Product,Plan,[]);
         return record with { Id=pending?.Id??record.Id, Created=pending?.Created??record.Created,
             InstallerVersion=Recipe.Version, PackageHash=Payload.Sha256, Platform=Arch.ToString().ToLowerInvariant(),
-            Status=InstallStatus.Downloading, Message="正在从发布者下载并校验安装包。" };
+            Started=DateTimeOffset.Now,Status=InstallStatus.Downloading, Message="正在从发布者下载并校验安装包。" };
     }
 }
 
 public static class SmartInstall
 {
     public static InstallRecord End(InstallRecord task, InstallStatus result,string message) =>
-        task with {Status=result,Message=message,Finished=DateTimeOffset.Now,Before=[]};
+        task with {Status=result,Message=message,Finished=task.Finished??DateTimeOffset.Now,Before=[]};
 
     public static InstallRecord Interrupted(InstallRecord task, IEnumerable<Entry> entries) => task.Status switch
     {
@@ -99,7 +99,7 @@ public static class SmartInstall
         return string.IsNullOrWhiteSpace(folder) || !Path.IsPathFullyQualified(folder) ? null : Path.TrimEndingDirectorySeparator(folder);
     }
 
-    static bool HasProgram(string path,string exe)
+    internal static bool HasProgram(string path,string exe)
     {
         try
         {

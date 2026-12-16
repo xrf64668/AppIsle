@@ -94,18 +94,42 @@ public sealed partial class MainWindow
         catch(Exception ex){Notify("下载未完成。"+ex.Message,true);}
     }
 
+    async Task QueryInstaller(Product item)
+    {
+        if(transfer!=null || SetupBusy){Notify("请等待当前任务完成。");return;}
+        var id=OnlineInstall.Id(item)??sources.GetValueOrDefault(item.Folder)?.Hit.Id;
+        if(id==null){await FindPublisher(item);return;}
+        using var cancel=new CancellationTokenSource();
+        transfer=cancel;
+        transferTitle="正在检查安装方式  ·  "+item.Name;
+        RenderContent(false);
+        try
+        {
+            var result=await OnlineCatalog.Details(id,cancel.Token);
+            cancel.Token.ThrowIfCancellationRequested();
+            if(OnlineInstall.ProductFor(result).Folder!=item.Folder)
+                throw new InvalidDataException("无法确认软件标识，请重新查询。");
+            sources[item.Folder]=result;
+            if(CurrentPage=="安装管理" && plan.Folder==item.Folder)Notify(item.Name+"  ·  "+result.InstallHint);
+        }
+        catch(OperationCanceledException){Notify("已取消检查。");}
+        catch(Exception ex){Notify("查询未完成。"+ex.Message,true);}
+        finally {transfer=null;RenderContent(false);}
+    }
+
     void PublisherSection(InstallPath path,InstallRecord? pending)
     {
         if(!sources.TryGetValue(plan.Folder,out var package))
         {
-            var find=ButtonOf(Row(Glyph("\uE774",16,Blue),Text("查询官网安装包",14,true,Blue)),()=>_ = FindPublisher(plan));
-            find.HorizontalAlignment=Stretch;
+            var find=PrimaryAction(OnlineInstall.Id(plan)==null?"查询官网安装包":"检查智能安装支持",()=>_ = QueryInstaller(plan),"\uE774");
+            find.IsEnabled=transfer==null && !SetupBusy;
             Page.Children.Add(find);
             return;
         }
         var body=new StackPanel{Spacing=10};
         body.Children.Add(Pair(TrimLine(Text("WinGet  ·  "+package.Publisher,14,true)),Tag(package.Hit.Version,true)));
         if(package.Link!=null)body.Children.Add(Text("下载来源  "+package.Link.IdnHost,13,false,Muted));
+        if(!package.CanInstall)body.Children.Add(Text(package.InstallHint,14,false,Muted));
         if(package.CanInstall)
         {
             string? block=null;
@@ -116,12 +140,15 @@ public sealed partial class MainWindow
                 try {OnlineInstall.Create(plan,package,path,pending);}
                 catch(Exception ex){block=ex.Message;}
             }
-            body.Children.Add(Text(block??"由 WinGet 下载、校验并传入安装目录，结束后自动核实位置。",13,false,Muted));
+            body.Children.Add(Text(block??"已匹配 Inno Setup 安装包，安装完成后自动核对实际位置。",13,false,Muted));
             var install=PrimaryAction("按目录安装",()=>_ = InstallOnline(plan,package),"\uE896");
             install.IsEnabled=block==null;
             body.Children.Add(install);
         }
-        if(package.CanSave)body.Children.Add(ButtonOf("仅下载安装包",()=>_ = SavePackage(plan,package)));
+        var actions=Row();
+        if(package.CanSave)actions.Children.Add(ButtonOf("仅下载安装包",()=>_ = SavePackage(plan,package)));
+        actions.Children.Add(ButtonOf("重新查询",()=>_ = QueryInstaller(plan),flat:true));
+        body.Children.Add(actions);
         Page.Children.Add(new Border{Child=body,Background=Surface,Padding=new(15),CornerRadius=new(15)});
     }
 
@@ -177,7 +204,7 @@ public sealed partial class MainWindow
                 else Notify("无法保存结果，请在 Windows 中检查安装位置。",true);
                 if(result.ExitCode!=null)_ = Scan();
             }
-            finally {setupCancellation=null;runningJob=null;RenderContent(false);}
+            finally {StopTracking();setupCancellation=null;runningJob=null;RenderContent(false);}
         }
         catch(Exception ex){Notify(ex.Message,true);}
     }

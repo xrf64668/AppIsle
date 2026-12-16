@@ -162,7 +162,7 @@ public sealed partial class MainWindow
         }
         if(!native && !package.CanInstall)
         {
-            Panel.Children.Add(Text("暂时无法确认此安装器支持指定目录，请在安装向导中选择路径。",13,false,Muted));
+            Panel.Children.Add(Text(package.InstallHint,13,false,Muted));
             DetailAction("\uE8B7","查看建议安装路径",()=>PlanFor(item));
         }
         if(native)Panel.Children.Add(Text("智能安装将再次确认适配的版本和来源，版本可能与此清单不同。",13,false,Muted));

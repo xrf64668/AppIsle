@@ -23,6 +23,14 @@ if(args is ["--check-online"])
         var temp=Directory.CreateTempSubdirectory("appisle-fetch-").FullName;
         try
         {
+            if(OnlineCatalog.ArchitectureName=="x64")
+            {
+                var sublime=await OnlineCatalog.Details("SublimeHQ.SublimeText.4",token);
+                if(!sublime.CanInstall || !sublime.CanSave || sublime.Link?.IdnHost!="download.sublimetext.com")
+                    throw new InvalidDataException("Expected the matching Sublime Text setup executable");
+                string setup=await OnlineCatalog.Download(sublime,temp,token);
+                Console.WriteLine("Downloaded and verified "+sublime.Link.AbsolutePath+" ("+sublime.Type+", "+new FileInfo(setup).Length+" bytes)");
+            }
             var editor=await OnlineCatalog.Details("Notepad++.Notepad++",token);
             var path=await OnlineCatalog.Download(editor,temp,token);
             var entry=DownloadHistory.Saved(OnlineInstall.ProductFor(editor),path,editor,null);

@@ -139,6 +139,19 @@ public sealed partial class MainWindow
                 await GitWebsite.Refresh(default);
                 PlanFor(OnlineInstall.ProductFor(selectedPackage));
                 await Capture("git-plan");
+                if(ArchLabel=="x64")
+                {
+                    var sublime=Catalog.ById("SublimeText")!;
+                    var previous=State.InstallRoot;
+                    State.InstallRoot=Environment.GetEnvironmentVariable("APPISLE_TEST_IDE")??App.DataPath;
+                    PlanFor(sublime);
+                    await QueryInstaller(sublime);
+                    if(!SupportsSmart(sublime) || sources[sublime.Folder] is not {Type:"inno",CanSave:true} ||
+                        !InstallPaths.Resolve(State,sublime).Path!.EndsWith("SublimeText"))
+                        throw new InvalidOperationException("Sublime Text installer lookup failed");
+                    await Capture("sublime-plan");
+                    State.InstallRoot=previous;
+                }
                 Navigate("找软件");
                 Search.Text="谷歌浏览器官网下载";
                 await Task.Delay(250);
@@ -239,9 +252,42 @@ public sealed partial class MainWindow
                 State.InstallHistory.Clear();
                 if(!SaveStage(job) || UpdateRecord(job,null))throw new InvalidOperationException("Running job lost");
                 await Capture("progress");
+                var folder=Directory.CreateDirectory(Path.Combine(App.DataPath,"Git")).FullName;
+                var marker=Path.Combine(folder,"git-bash.exe");
+                File.WriteAllText(marker,"fixture");
+                try
+                {
+                    var running=job with {ProductId="Git",Name="Git",Domain="gitforwindows.org",Status=InstallStatus.Installing,
+                        PlannedPath=folder,Rule="测试目录",InstallerVersion=InstallerCatalog.Find("Git")!.Version,
+                        Started=DateTimeOffset.Now.AddSeconds(-95),Created=DateTimeOffset.Now.AddSeconds(-95)};
+                    if(!SaveStage(running))throw new InvalidOperationException("Installing stage lost");
+                    await ObserveInstallation(running);
+                    var first=activityTime?.Text;
+                    File.AppendAllText(marker," progress");
+                    // A 1 s tick can land just before the displayed full second changes.
+                    for(int pass=0;pass<50 && (first==activityTime?.Text || activityWrite?.Visibility!=Visibility.Visible);pass++)
+                        await Task.Delay(100);
+                    if(activityWrite?.Visibility!=Visibility.Visible)
+                        throw new InvalidOperationException("No file activity detected");
+                    if(activityTime==null || activityTime.Text==first)
+                        throw new InvalidOperationException($"Installation timer did not advance ({first}, {installClock.IsEnabled})");
+                    if(activityCaption==null || activity!=InstallActivity.ProgramPresent)
+                        throw new InvalidOperationException($"Expected program observation, found {activity}");
+                    if(store.Load().InstallHistory.Single().Status!=InstallStatus.Installing)
+                        throw new InvalidOperationException("Live status prematurely verified a running job");
+                    await Capture("install-activity");
+                    Navigate("找软件");
+                    if(!tracking || taskBanner==null)throw new InvalidOperationException("Navigation interrupted the monitor");
+                    Navigate("安装管理");
+                    ShowRecord(running);
+                    if(activityTime==null)throw new InvalidOperationException("Progress not restored");
+                    if(!SaveStage(running with {Status=InstallStatus.Verifying,ExitCode=0}) || folderChanges!=null)
+                        throw new InvalidOperationException("File watcher remained after the installer finished");
+                }
+                finally {File.Delete(marker);Directory.Delete(folder);}
                 var final=SmartInstall.End(job,InstallStatus.Verified,"已核对 Windows 登记信息和主程序文件，位置与锁定路径一致。")
                     with {ExitCode=0,Version=ticket.Recipe.Version,ActualPath=job.PlannedPath};
-                if(!SaveStage(final) || store.Load().InstallHistory.Single().PathMatches!=true)
+                if(!SaveStage(final) || tracking || installClock.IsEnabled || store.Load().InstallHistory.Single().PathMatches!=true)
                     throw new InvalidOperationException("Verified record not saved");
                 setupCancellation=null;
                 runningJob=null;

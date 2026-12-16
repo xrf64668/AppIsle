@@ -14,12 +14,14 @@
 
 - [Git 官网解析](../src/AppIsle.Core/GitWebsite.cs)只读取官网链接给出的正式标签和对应的 git-for-windows/git 发布信息。拒绝草稿、预发布、低于内置基准或本次会话已知版本的发布、同版本不同摘要和文件名异常的安装包。用户确认后才在目标目录或其父目录测试写权限，减少无权限时被安装器改到默认位置的风险。
 - [联网查询](../src/AppIsle.Core/OnlineCatalog.cs)核对本机 winget 源标识及地址后，用 [search](https://learn.microsoft.com/windows/package-manager/winget/search) 查名称，用 [show](https://learn.microsoft.com/windows/package-manager/winget/show) 查精确 ID 和本机架构。依赖 `--output-locale en-US`。只在用户发起查询后读取资料，清单中没有的项目无法通过该渠道检索。社区条目中的发布者、网址和摘要都来自同一软件源，摘要只能校验文件一致性。
+- WinGet 可能优先返回便携 ZIP。归屿会再按相同 ID、版本和架构查询 `--installer-type inno`，只在名称、发布者、主页和许可链接一致且候选项带 HTTPS EXE 和有效 SHA-256 时选用。下载和安装都固定该类型并重新比对完整发行资料。以 [Sublime Text](https://www.sublimetext.com/download) 为例，x64 的 `SublimeHQ.SublimeText.4` 可提供独立安装器，完成后按 Windows 登记及 `sublime_text.exe` 核对。其他架构取决于软件源是否提供对应包。
 - 保存文件调用 [download](https://learn.microsoft.com/windows/package-manager/winget/download)，归屿再校验一次摘要。通用安装使用 [install](https://learn.microsoft.com/windows/package-manager/winget/install) 的 Inno Setup 类型和 `--location`，限定精确 ID、版本、架构和源，由 WinGet 自行下载并校验。两条路径都会在执行前重新读取条目，资料变化时需重新确认。遇到需额外许可或依赖的项目请查看主页。不会运行用户事先保存的文件。
 
 ## 验证
 
+- 进度监测在后台读取当前任务目录，检测到程序后才间隔检查系统登记。观测结果只用于展示，不写入最终状态。完成核验仍要求安装器成功退出、唯一匹配的登记信息和预期位置的程序文件。测试窗口使用隔离的临时文件模拟运行中的任务，不会启动安装器。
 - `dotnet run --project tests/AppIsle.Tests -c Release` 执行离线测试。子进程只回显参数。模拟安装在临时目录中写入测试标记，检查规则、注册信息、失败状态与 SQLite 持久化。
 - `dotnet run --project tests/AppIsle.Tests -c Release -- --check-installers` 是可选的联网检查，会下载并校验十个内置文件，随后释放并清理临时包。此检查不会执行安装器。
-- `dotnet run --project tests/AppIsle.Tests -c Release -- --check-online` 比对 Git 当前架构的发布摘要与社区清单，并下载核验 Git 的两个架构和 Notepad++。桌面应用的 `--smoke-test --check-online` 额外检查 Git 和 WizTree 搜索、来源和路径预览，不执行安装。
+- `dotnet run --project tests/AppIsle.Tests -c Release -- --check-online` 比对 Git 当前架构的发布摘要与社区清单，并下载核验 Git 的两个架构、Notepad++ 和 x64 上的 Sublime Text 安装版。桌面应用的 `--smoke-test --check-online` 额外检查 Git、Sublime Text（x64）和 WizTree 搜索、来源和路径预览，不执行安装。
 - 客户端 `--smoke-test` 和 `--test-ui` 禁止真实智能安装。前者通过隔离数据库和模拟记录检查确认弹窗、进度与结果。测试数据与截图不能作为真机安装成功的依据。
 - 实机验收应使用干净的 Windows 测试环境，分别核对包含空格和中文的目录、拒绝管理员授权、重启提示、安装后登记位置与可执行文件。安装器可能忽略参数或写入额外目录，归屿会展示核对结果，不执行未经确认的修复。

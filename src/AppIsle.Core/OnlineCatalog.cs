@@ -15,6 +15,15 @@ public sealed record PackageDetails(PackageHit Hit,string Publisher,Uri Homepage
     public bool CanSave=>Downloadable && Digest!=null && Suffix is ".exe" or ".msi";
     public string DownloadName=>Hit.Id+"-"+Hit.Version+"-"+OnlineCatalog.ArchitectureName+Suffix;
     public bool CanInstall=>Type=="inno" && Suffix==".exe" && Digest!=null && License!=null;
+    public string InstallHint=>this switch
+    {
+        {CanInstall:true}=>"支持按目录安装",
+        {Link:null}=>"未找到适用于当前系统架构的安装包，可前往项目主页查看。",
+        {Digest:null}=>"缺少有效版本或 SHA-256，无法核对安装包。请到项目主页查看。",
+        {Suffix:".zip"}=>"当前版本只查到便携压缩包，未找到可指定目录的安装器。",
+        {Type:"inno",License:null}=>"未找到可核对的许可链接，请在安装向导中阅读并确认。",
+        _=>"此安装包尚未适配目录参数，请在安装向导中选择位置。"
+    };
     public Product ToProduct()=>new(Hit.Name,Publisher,"其他",Homepage.AbsoluteUri,"WinGet."+Hit.Id);
 }
 
@@ -145,22 +154,39 @@ public static partial class OnlineCatalog
             .ThenByDescending(h=>h.Name.Equals(text,StringComparison.OrdinalIgnoreCase)).ToList();
     }
 
+    // WinGet can prefer a portable ZIP even when the same release offers a full installer.
+    public static PackageDetails PreferInstaller(PackageDetails original,PackageDetails candidate) =>
+        !original.CanInstall && candidate.CanInstall && original.Hit==candidate.Hit &&
+        original.Publisher==candidate.Publisher && original.Homepage==candidate.Homepage &&
+        original.License==candidate.License ? candidate : original;
+
     public static async Task<PackageDetails> Details(string id,CancellationToken token)
     {
         if(!IsId(id))throw new ArgumentException("无效的软件标识。");
         await CheckSource(token).ConfigureAwait(false);
-        var result=await Command(["show","--id",id,"--exact","--source","winget","--architecture",ArchitectureName],token)
-            .ConfigureAwait(false);
+        string[] args=["show","--id",id,"--exact","--source","winget","--architecture",ArchitectureName];
+        var result=await Command(args,token).ConfigureAwait(false);
         if(result.Code!=0)throw new InvalidOperationException("无法读取该软件的发行资料，请稍后重试。");
-        return ReadDetails(id,result.Output);
+        var original=ReadDetails(id,result.Output);
+        if(original.Type=="inno" || original.License==null || !ValidVersion(original.Hit.Version))return original;
+        try
+        {
+            var alternate=await Command([..args,"--version",original.Hit.Version,"--installer-type","inno"],token,8)
+                .ConfigureAwait(false);
+            if(alternate.Code==0)return PreferInstaller(original,ReadDetails(id,alternate.Output));
+        }
+        catch(Exception ex) when(ex is InvalidDataException or TimeoutException){ /* Preserve the original result. */ }
+        return original;
     }
 
     static async Task<List<string>> Pinned(PackageDetails package,CancellationToken token)
     {
         if(package!=await Details(package.Hit.Id,token).ConfigureAwait(false) || package.Digest==null)
             throw new InvalidDataException("软件源或版本已变化，请重新查询再确认。");
-        return ["--id",package.Hit.Id,"--exact","--source","winget","--version",package.Hit.Version,
+        List<string> args=["--id",package.Hit.Id,"--exact","--source","winget","--version",package.Hit.Version,
             "--architecture",ArchitectureName,"--skip-dependencies"];
+        if(package.Type=="inno")args.AddRange(["--installer-type","inno"]);
+        return args;
     }
 
     public static async Task<int> Install(PackageDetails package,string target)
@@ -168,7 +194,7 @@ public static partial class OnlineCatalog
         if(!package.CanInstall)throw new InvalidOperationException("此安装器未适配目录参数。");
         var args=await Pinned(package,CancellationToken.None).ConfigureAwait(false);
         InstallTicket.CheckFolder(target);
-        var result=await Command(["install",..args,"--installer-type","inno","--location",target,
+        var result=await Command(["install",..args,"--location",target,
             "--silent","--no-upgrade"],CancellationToken.None,installing:true).ConfigureAwait(false);
         return result.Code;
     }

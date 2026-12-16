@@ -76,10 +76,15 @@ public sealed partial class MainWindow
                 Panel.Children.Add(Text("按目录安装",15,true));
                 Panel.Children.Add(Text("使用 Microsoft WinGet 的 Inno Setup 目录参数，安装器可能有自己的限制。安装后请查看核对结果。",13,false,Muted));
             }
+            else if(!sources.ContainsKey(plan.Folder))
+            {
+                Panel.Children.Add(Text("检查安装方式",15,true));
+                Panel.Children.Add(Text("查询发布者的安装包后，可查看是否支持指定目录。查询不会下载或安装软件。",13,false,Muted));
+            }
             else
             {
                 Panel.Children.Add(Text("手动安装",15,true));
-                Panel.Children.Add(Text("此软件暂未适配自动安装。请到官网下载，在安装向导中粘贴建议路径。",13,false,Muted));
+                Panel.Children.Add(Text(sources[plan.Folder].InstallHint,13,false,Muted));
                 Panel.Children.Add(Text("安装后按 F5 核对。未登记的软件可以手动确认位置。",13,false,Muted));
             }
         }
@@ -159,10 +164,9 @@ public sealed partial class MainWindow
         }
         else
         {
-            PlanSection("手动安装");
+            PlanSection(SupportsSmart(plan)?"其他安装方式":"手动安装");
             Page.Children.Add(Text("保存时记录当前版本和建议路径。打开官网后仍需自行下载和安装。",14,false,Muted));
-            var both=ButtonOf("保存并去官网",()=>_ = StartPlan(true),primary:InstallerCatalog.Native(plan.Folder)==null &&
-                sources.GetValueOrDefault(plan.Folder)?.CanInstall!=true);
+            var both=ButtonOf("保存并去官网",()=>_ = StartPlan(true),primary:!SupportsSmart(plan) && sources.ContainsKey(plan.Folder));
             var save=ButtonOf("只保存计划",()=>_ = StartPlan(false));
             both.IsEnabled=save.IsEnabled=inventoryReady && !SetupBusy && transfer==null && (unset || path.Path!=null);
             if(LibraryWidth>415) Page.Children.Add(Row(both,save));

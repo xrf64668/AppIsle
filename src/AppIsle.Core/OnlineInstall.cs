@@ -46,33 +46,50 @@ public static class OnlineInstall
         InstallTicket.CheckFolder(path.Path);
         var task=InstallJournal.Create(product,path,[]);
         return task with {Id=pending?.Id??task.Id,Created=pending?.Created??task.Created,
-            Status=InstallStatus.Installing,PackageId=package.Hit.Id,PackageName=package.Hit.Name,
+            Started=DateTimeOffset.Now,Status=InstallStatus.Installing,PackageId=package.Hit.Id,PackageName=package.Hit.Name,
             InstallerVersion=package.Hit.Version,PackageHash=package.Digest,Platform=OnlineCatalog.ArchitectureName,
             Publisher=package.Publisher,Message="WinGet 正在校验下载并按指定目录安装，请保持归屿打开。"};
+    }
+
+    internal static Installation? Registration(InstallRecord task,IEnumerable<Entry> entries)
+    {
+        var product=Catalog.ById(task.ProductId);
+        bool known=product!=null && Id(product)==task.PackageId;
+        var matches=entries.Where(e=>e.Install!=null && (Matches(task.PackageName!,e.Install) ||
+            known && InstallJournal.Identify(e)==product)).Select(e=>e.Install!)
+            .DistinctBy(r=>r.Id,StringComparer.OrdinalIgnoreCase).Take(2).ToList();
+        return matches.Count==1 ? matches[0] : null;
+    }
+
+    internal static string? MainProgram(InstallRecord task)=>task.PackageId=="SublimeHQ.SublimeText.4" ? "sublime_text.exe" : null;
+
+    internal static bool HasProgram(InstallRecord task,string path)
+    {
+        if(MainProgram(task) is { } exe)return SmartInstall.HasProgram(path,exe);
+        if(!InstallTicket.IsDirectPath(path))return false;
+        try
+        {
+            return new DirectoryInfo(path).EnumerateFiles("*.exe").Any(f=>f.Length>0 &&
+                !f.Name.StartsWith("unins",StringComparison.OrdinalIgnoreCase) &&
+                !f.Attributes.HasFlag(FileAttributes.ReparsePoint));
+        }
+        catch(Exception e) when(e is IOException or UnauthorizedAccessException){return false;}
     }
 
     public static InstallRecord Inspect(InstallRecord task,IEnumerable<Entry> entries)
     {
         if(task.Status is not (InstallStatus.Verifying or InstallStatus.NeedsReview) || task.PackageName==null)return task;
-        var matches=entries.Select(e=>e.Install).OfType<Installation>().Where(r=>Matches(task.PackageName,r))
-            .DistinctBy(r=>r.Id,StringComparer.OrdinalIgnoreCase).Take(2).ToList();
-        var record=matches.Count==1?matches[0]:null;
-        var next=task with {ActualPath=record?.Location,Version=record?.Version,Registered=record?.Installed,
+        var record=Registration(task,entries);
+        string? location=record?.Location;
+        if(location==null && MainProgram(task) is { } exe && record?.Icon is { } icon &&
+            Path.GetFileName(icon).Equals(exe,StringComparison.OrdinalIgnoreCase))location=Path.GetDirectoryName(icon);
+        var next=task with {ActualPath=location,Version=record?.Version,Registered=record?.Installed,
             Publisher=record?.Publisher??task.Publisher};
         if(task.ExitCode is 1602 or 1223)return SmartInstall.End(next,InstallStatus.Cancelled,"已取消安装。");
         if(task.ExitCode is not (0 or null))return SmartInstall.End(next,InstallStatus.Failed,
             $"WinGet 未完成安装（0x{task.ExitCode:X8}），请检查是否已安装、需要许可或缺少依赖。");
         if(next.PathMatches==false)return SmartInstall.End(next,InstallStatus.Mismatch,"系统登记位置与指定路径不同，未移动或删除文件。");
-        bool verified=false;
-        if(task.ExitCode==0 && next.PathMatches==true && InstallTicket.IsDirectPath(next.ActualPath!))
-        {
-            try
-            {
-                verified=new DirectoryInfo(next.ActualPath!).EnumerateFiles("*.exe").Any(f=>
-                    f.Length>0 && !f.Attributes.HasFlag(FileAttributes.ReparsePoint));
-            }
-            catch(Exception e) when(e is IOException or UnauthorizedAccessException){}
-        }
+        bool verified=task.ExitCode==0 && next.PathMatches==true && HasProgram(task,next.ActualPath!);
         return verified ? SmartInstall.End(next,InstallStatus.Verified,"已核对系统安装位置和目录中的程序文件。") :
             SmartInstall.End(next,InstallStatus.NeedsReview,"无法同时确认安装结果、登记位置和程序文件，请手动核对。");
     }

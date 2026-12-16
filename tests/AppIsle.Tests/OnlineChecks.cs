@@ -49,6 +49,18 @@ static class OnlineChecks
         PackageDetails Parse(string data)=>OnlineCatalog.ReadDetails("Example.Tool",data);
         var package=Parse(metadata);
         check(package.CanSave && package.CanInstall && package.Digest==digest,"Inno package offers both actions");
+        var portable=Parse(metadata.Replace("inno","portable (zip)").Replace(".exe",".zip"));
+        check(!portable.CanSave && !portable.CanInstall && portable.InstallHint.Contains("便携") &&
+            OnlineCatalog.PreferInstaller(portable,package)==package,"prefer a verified setup over a portable ZIP");
+        foreach(var different in new[]{
+            package with {Hit=package.Hit with {Version="1.1.0"}},
+            package with {Hit=package.Hit with {Id="Other.App"}},
+            package with {Publisher="Other"},
+            package with {Homepage=new("https://other.example.org/")},
+            package with {License=null},
+            package with {Digest=null},
+            package with {Type="exe"}})
+            check(OnlineCatalog.PreferInstaller(portable,different)==portable,"do not mix versions, publishers, IDs, or unverified installers");
         check(!Parse(metadata.Replace("License Url:","License:")).CanInstall,"no unattended install without license");
         var missing=Parse(metadata.Replace(digest,"123"));
         check(!missing.CanInstall && !missing.CanSave,"missing SHA disables download and install");
@@ -98,6 +110,27 @@ static class OnlineChecks
             check(SmartInstall.Inspect(job,[entry]).Status==InstallStatus.NeedsReview,"registry without program file");
             Directory.CreateDirectory(target);
             File.WriteAllText(exe,"app");
+            var sublimePackage=package with {Hit=new("SublimeHQ.SublimeText.4","Sublime Text 4","4.0.0.421500")};
+            var sublime=OnlineInstall.ProductFor(sublimePackage);
+            var sublimeTask=job with {PackageId=sublimePackage.Hit.Id,PackageName=sublimePackage.Hit.Name,ProductId=sublime.Folder};
+            var registered=new Entry("s","Sublime Text",null){Install=new("s","Sublime Text","4.0.0.421500",Location:target)};
+            var main=Path.Combine(target,"sublime_text.exe");
+            try
+            {
+                check(sublime.Folder=="SublimeText" && OnlineInstall.Inspect(sublimeTask,[registered]).Status==InstallStatus.NeedsReview,
+                    "Sublime Text must have its own main executable");
+                File.WriteAllText(main,"marker");
+                check(OnlineInstall.Inspect(sublimeTask,[registered]).Status==InstallStatus.Verified,
+                    "WinGet Sublime Text 4 maps to the registered Sublime Text name");
+                check(OnlineInstall.Inspect(sublimeTask,[registered with {Install=registered.Install with {Location=null,Icon=main}}])
+                    .Status==InstallStatus.Verified,"Sublime Text icon fallback identifies the same executable");
+                check(OnlineInstall.Inspect(sublimeTask with {ExitCode=null},[registered]).Status==InstallStatus.NeedsReview &&
+                    OnlineInstall.Inspect(sublimeTask with {ExitCode=1},[registered]).Status==InstallStatus.Failed,
+                    "a main file and registration cannot mask a missing or unsuccessful result");
+                check(OnlineInstall.Inspect(sublimeTask,[registered,registered with {Install=registered.Install with {Id="other"}}])
+                    .Status==InstallStatus.NeedsReview,"multiple copies cannot verify");
+            }
+            finally {File.Delete(main);}
             check(SmartInstall.Inspect(job,[entry]).Status==InstallStatus.Verified,"package registration and target verified");
             check(SmartInstall.Inspect(job,[entry with {Install=entry.Install with {Location=root}}]).Status==InstallStatus.Mismatch,
                 "detect ignored install directory");

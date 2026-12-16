@@ -21,7 +21,7 @@ public sealed partial class MainWindow
 
     async Task StartPlan(bool open)
     {
-        if(savingPlan || !inventoryReady)return;
+        if(savingPlan || SetupBusy || !inventoryReady)return;
         if(readOnly) {Notify("当前无法保存计划，请重新打开归屿。",true);return;}
         var item=plan;
         var state=State;
@@ -67,7 +67,10 @@ public sealed partial class MainWindow
     {
         InstallStatus.Pending=>"待核对", InstallStatus.Detected=>"已检测到",
         InstallStatus.Confirmed=>"手动确认", InstallStatus.Cancelled=>"已取消",
-        InstallStatus.Imported=>"本机补录", _=>"全部状态"
+        InstallStatus.Imported=>"本机补录", InstallStatus.Downloading=>"下载校验",
+        InstallStatus.Installing=>"正在安装", InstallStatus.Verifying=>"核对位置",
+        InstallStatus.Verified=>"已核验", InstallStatus.Mismatch=>"位置不符",
+        InstallStatus.NeedsReview=>"待复核", InstallStatus.Failed=>"安装失败", _=>"全部状态"
     };
 
     void RenderRecords()
@@ -105,11 +108,12 @@ public sealed partial class MainWindow
             var product=Catalog.ById(record.ProductId);
             var lines=new StackPanel{Spacing=4};
             var status=StatusName(record.Status);
-            lines.Children.Add(Pair(TrimLine(Text(record.Name,15,true)),Tag(status,record.Status==InstallStatus.Pending)));
+            lines.Children.Add(Pair(TrimLine(Text(record.Name,15,true)),RecordTag(record)));
             lines.Children.Add(TrimLine(Text(record.Created.ToLocalTime().ToString("yyyy-MM-dd  HH:mm")+
-                "  ·  "+(record.Version??record.Rule),13,false,Muted)));
+                "  ·  "+(record.InstallerVersion==null?record.Version??record.Rule:"智能安装  "+record.InstallerVersion),13,false,Muted)));
             var path=record.ActualPath??record.PlannedPath;
             if(path!=null)lines.Children.Add(TrimLine(Text(path,13,false,record.PathMatches==false?Ink(Dark?"FFBD78":"AF5608"):Muted)));
+            if(record.InProgress)DrawProgress(record,lines);
             var row=ButtonOf(Leading(product==null?Glyph("\uECAA",30,Blue):ProductBadge(product,44),lines),
                 ()=>{selectedRecord=record.Id;RenderContent(false);},record.Name+" · "+status,flat:true);
             row.HorizontalAlignment=row.HorizontalContentAlignment=Stretch;
@@ -119,6 +123,20 @@ public sealed partial class MainWindow
             Page.Children.Add(row);
         }
         RecordDetails(selected);
+    }
+
+    Border RecordTag(InstallRecord record)
+    {
+        var title=StatusName(record.Status);
+        var tone=record.Status switch
+        {
+            InstallStatus.Verified=>Dark?"62D49E":"08794D",
+            InstallStatus.Failed or InstallStatus.Mismatch or InstallStatus.NeedsReview=>Dark?"FFBD78":"AF5608",
+            _=>null
+        };
+        if(tone==null)return Tag(title,record.InProgress || record.Status==InstallStatus.Pending);
+        return new Border{Child=Text(title,12,true,Ink(tone)),CornerRadius=new(8),Padding=new(8,4,8,4),
+            HorizontalAlignment=Left,Background=Ink(tone,24)};
     }
 
     void RecordPath(string label,string? path,string fallback)
@@ -137,15 +155,22 @@ public sealed partial class MainWindow
         Panel.Children.Add(Text(record.Name,19,true));
         if(record.Domain.Length>0)Panel.Children.Add(Text(record.Domain,13,false,Muted));
         if(record.Publisher!=null)Panel.Children.Add(Text(record.Publisher,13,false,Muted));
-        Panel.Children.Add(Tag(StatusName(record.Status),true));
+        Panel.Children.Add(RecordTag(record));
+        if(record.InstallerVersion!=null)
+        {
+            Panel.Children.Add(Text($"智能安装  ·  {record.InstallerVersion}  ·  {record.Platform}",13,false,Muted));
+            if(record.Message!=null)Panel.Children.Add(Text(record.Message,14));
+            if(record.InProgress)ActiveActions(record);
+        }
         Panel.Children.Add(Text("创建于 "+record.Created.ToLocalTime().ToString("yyyy-MM-dd HH:mm"),13,false,Muted));
         if(record.Registered is { } registered)
             Panel.Children.Add(Text("安装或维护日期  "+registered.ToString("yyyy-MM-dd"),13,false,Muted));
         if(record.Finished is { } date && date!=record.Created)
             Panel.Children.Add(Text("更新于 "+date.ToLocalTime().ToString("yyyy-MM-dd HH:mm"),13,false,Muted));
         Panel.Children.Add(Rule());
-        if(record.Status!=InstallStatus.Imported)RecordPath("计划路径",record.PlannedPath,record.Rule);
+        if(record.Status!=InstallStatus.Imported)RecordPath(record.InstallerVersion!=null?"锁定路径":"计划路径",record.PlannedPath,record.Rule);
         if(record.PlannedPath!=null)Panel.Children.Add(Text(record.Rule,13,false,Muted));
+        if(record.InProgress)return;
         if(record.Status==InstallStatus.Pending)
         {
             Panel.Children.Add(Text("安装完成后，核对是否新增了安装记录或版本发生变化。便携软件可手动确认。",13,false,Muted));
@@ -156,7 +181,7 @@ public sealed partial class MainWindow
         }
         else
         {
-            if(record.Status!=InstallStatus.Cancelled)
+            if(record.Status!=InstallStatus.Cancelled && (record.Status!=InstallStatus.Failed || record.ExitCode!=null))
             {
                 RecordPath("实际路径",record.ActualPath,record.Status==InstallStatus.Confirmed?"未填写位置":"系统未提供位置");
                 if(record.PathMatches is bool matches)
@@ -166,6 +191,10 @@ public sealed partial class MainWindow
                 if(record.Status==InstallStatus.Detected)
                     Panel.Children.Add(Text("来自 Windows 登记信息，自动更新也可能引起版本变化。",13,false,Muted));
             }
+            if(record.Status==InstallStatus.NeedsReview)
+                DetailAction("\uE72C","重新核对位置",()=>_ = RecheckSmart(record));
+            if(record.ExitCode!=null)Panel.Children.Add(Text("安装器退出码  "+record.ExitCode,13,false,Muted));
+            if(record.PackageHash!=null)DetailAction("\uE8C8","复制安装包 SHA-256",()=>Copy(record.PackageHash));
             if(product!=null)DetailAction("\uE896","重新规划",()=>PlanFor(product));
         }
         Panel.Children.Add(Rule());
@@ -206,6 +235,7 @@ public sealed partial class MainWindow
 
     bool UpdateRecord(InstallRecord original,InstallRecord? replacement)
     {
+        if(original.InProgress)return false;
         var next=State.InstallHistory.ToList();
         int index=next.IndexOf(original);
         if(index<0){Notify("记录已经变化，请重新查看。",true);return false;}

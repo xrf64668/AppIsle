@@ -43,11 +43,11 @@ public sealed partial class MainWindow
         try
         {
             var capture = Environment.GetEnvironmentVariable("APPISLE_CAPTURE");
-            async Task Capture(string name)
+            async Task Capture(string name,UIElement? element=null)
             {
                 await Task.Delay(350);
                 if (string.IsNullOrWhiteSpace(capture)) return;
-                if(CurrentPage=="安装管理" && Nav.Children[2] is Button navigation)
+                if(CurrentPage=="安装管理" && element==null && Nav.Children[2] is Button navigation)
                 {
                     navigation.Focus(FocusState.Pointer);
                     Notice.IsOpen=false;
@@ -55,7 +55,7 @@ public sealed partial class MainWindow
                 }
                 Directory.CreateDirectory(capture);
                 var bitmap=new RenderTargetBitmap();
-                await bitmap.RenderAsync(Root);
+                await bitmap.RenderAsync(element??Root);
                 var pixels=await bitmap.GetPixelsAsync();
                 using var stream=new InMemoryRandomAccessStream();
                 var encoder=await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId,stream);
@@ -126,6 +126,11 @@ public sealed partial class MainWindow
             if(Page.Children.Count<2)throw new InvalidOperationException("Search failed");
             Search.Text="";
             await Capture("discovery");
+            catalogScope=3;
+            RenderContent(true);
+            if(CatalogResults().Count!=InstallerCatalog.All.Count)throw new InvalidOperationException("Installer filter failed");
+            await Capture("smart");
+            catalogScope=0;
             Search.Text="Python";
             await Capture("python");
             if(focusedProduct?.Folder!="Python")throw new InvalidOperationException("Selection failed");
@@ -144,6 +149,16 @@ public sealed partial class MainWindow
             await Capture("rules");
             ChangeInstallTab(0);
             await Capture("custom");
+            var ticket=InstallTicket.Create(python,State,System.Runtime.InteropServices.RuntimeInformation.OSArchitecture);
+            var confirmation=ConfirmLocked(ticket);
+            await Task.Delay(450);
+            var popup=VisualTreeHelper.GetOpenPopupsForXamlRoot(Root.XamlRoot).First(p=>p.Child!=null);
+            await Capture("confirmation",popup.Child);
+            await SubmitDialog(confirmation);
+            if(!await confirmation)throw new InvalidOperationException("Consent dialog failed");
+            await BeginSmart();
+            if(SetupBusy || State.InstallHistory.Count>0)throw new InvalidOperationException("Smoke must never execute an installer");
+            Notice.IsOpen=false;
             await StartPlan(false);
             var record=State.InstallHistory.Single();
             if(record.PlannedPath!=InstallPaths.Target(categoryRoot,"Python SDK") || record.Status!=InstallStatus.Pending ||
@@ -188,6 +203,23 @@ public sealed partial class MainWindow
             model.Apps=library;
             if(store.Load().InstallHistory.First() is not {Name:"Example", Status:InstallStatus.Imported})
                 throw new InvalidOperationException("Import failed");
+            // Render in-flight and completed views with isolated fixtures, without executing a vendor EXE.
+            using(var simulated=new CancellationTokenSource())
+            {
+                setupCancellation=simulated;
+                downloadPercent=64;
+                var job=ticket.Begin(null);
+                State.InstallHistory.Clear();
+                if(!SaveStage(job) || UpdateRecord(job,null))throw new InvalidOperationException("Running job lost");
+                await Capture("progress");
+                var final=SmartInstall.End(job,InstallStatus.Verified,"已核对 Windows 登记信息和主程序文件，位置与锁定路径一致。")
+                    with {ExitCode=0,Version=ticket.Recipe.Version,ActualPath=job.PlannedPath};
+                if(!SaveStage(final) || store.Load().InstallHistory.Single().PathMatches!=true)
+                    throw new InvalidOperationException("Verified record not saved");
+                setupCancellation=null;
+                runningJob=null;
+                await Capture("checked");
+            }
             Navigate("环境变量"); await Task.Delay(150);
             Navigate("目录整理"); await Task.Delay(150);
             Navigate("设置"); State.Theme="深色"; SetTheme();
@@ -195,6 +227,6 @@ public sealed partial class MainWindow
             File.WriteAllText(Path.Combine(App.DataPath,"smoke.txt"),$"Apps={model.Apps.Count}; Icons={icons.Count}; Installed={model.Apps.Count(a=>a.Install!=null)}; Packaged={model.Apps.Count(a=>a.Install?.PackageFamily!=null)}; Records={model.Apps.Count(a=>a.InstallOnly)}; OK");
         }
         catch(Exception ex){App.Log(ex);Environment.ExitCode=2;}
-        finally{Close();}
+        finally{setupCancellation=null;Close();}
     }
 }

@@ -59,9 +59,19 @@ public sealed partial class MainWindow
         else
         {
             Panel.Children.Add(Rule());
-            Panel.Children.Add(Text("安装时怎么选？",15,true));
-            Panel.Children.Add(Text("在官网下载 Windows 版。安装向导如有「自定义安装」，粘贴建议路径并检查最终目录。",13,false,Muted));
-            Panel.Children.Add(Text("安装后按 F5 核对。未登记的软件可以手动确认位置。",13,false,Muted));
+            if(InstallerCatalog.Native(plan.Folder) is { } supported)
+            {
+                Panel.Children.Add(Text("智能安装助手",15,true));
+                Panel.Children.Add(Text("确认后下载指定版本，核对 SHA-256，通过安装器参数锁定主程序目录。",13,false,Muted));
+                Panel.Children.Add(Text(supported.Scope+"。配置、缓存与系统组件可能存放在其他位置。",13,false,Muted));
+                Panel.Children.Add(Text("若位置不同，归屿会保留实际路径并提醒你，不自动搬动文件。",13,false,Muted));
+            }
+            else
+            {
+                Panel.Children.Add(Text("手动安装",15,true));
+                Panel.Children.Add(Text("此软件暂未适配自动安装。请到官网下载，在安装向导中粘贴建议路径。",13,false,Muted));
+                Panel.Children.Add(Text("安装后按 F5 核对。未登记的软件可以手动确认位置。",13,false,Muted));
+            }
         }
         DetailAction("\uE8A7","单独打开官网",()=>OpenProduct(plan));
     }
@@ -103,6 +113,7 @@ public sealed partial class MainWindow
         var manage=ButtonOf("管理全部目录规则",()=>ChangeInstallTab(1),flat:true);
         manage.Foreground=Blue;Page.Children.Add(manage);
         var pending=State.InstallHistory.FirstOrDefault(r=>r.ProductId==plan.Folder && r.Status==InstallStatus.Pending);
+        SmartSection(path,pending);
         if(pending!=null)
         {
             PlanSection("已有待核对计划");
@@ -112,15 +123,16 @@ public sealed partial class MainWindow
         }
         else
         {
-            PlanSection("保存计划");
+            PlanSection("手动安装");
             Page.Children.Add(Text("保存时记录当前版本和建议路径。打开官网后仍需自行下载和安装。",14,false,Muted));
-            var both=PrimaryAction("保存并去官网",()=>_ = StartPlan(true));
+            var both=ButtonOf("保存并去官网",()=>_ = StartPlan(true),primary:InstallerCatalog.Native(plan.Folder)==null);
             var save=ButtonOf("只保存计划",()=>_ = StartPlan(false));
-            both.IsEnabled=save.IsEnabled=inventoryReady && (unset || path.Path!=null);
+            both.IsEnabled=save.IsEnabled=inventoryReady && !SetupBusy && (unset || path.Path!=null);
             if(LibraryWidth>415) Page.Children.Add(Row(both,save));
             else {Page.Children.Add(both);Page.Children.Add(save);}
         }
-        Foot.Text="仅规划安装位置，未创建文件夹或接管安装程序";
+        Foot.Text=runningJob!=null?runningJob.Name+" · "+StatusName(runningJob.Status):
+            "手动安装仅保存计划，智能安装需要单独确认";
     }
 
     void RenderRules()
@@ -185,6 +197,7 @@ public sealed partial class MainWindow
 
     async Task EditRule(Product? product=null,string? category=null)
     {
+        if(SetupBusy){Notify("任务进行中，完成后可调整目录规则。");return;}
         var current=State;
         var oldProduct=product==null?null:State.ProductRules.GetValueOrDefault(product.Folder);
         var previous=product!=null ? oldProduct?.Root :

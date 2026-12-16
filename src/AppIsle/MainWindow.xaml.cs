@@ -112,6 +112,13 @@ public sealed partial class MainWindow : Window
             if (e.WindowActivationState == WindowActivationState.Deactivated) tileDrag?.Cancel();
         };
         Closed += (_, _) => tileDrag?.Detach();
+        AppWindow.Closing += (_,args)=>
+        {
+            if(!SetupBusy)return;
+            args.Cancel=true;
+            if(runningJob!=null){Navigate("安装管理");ShowRecord(runningJob);}
+            Notify("安装任务正在进行。可在下载阶段取消，安装开始后请等待核对完成。");
+        };
     }
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]

@@ -56,15 +56,23 @@ public static class InstallPaths
     }
 }
 
-public enum InstallStatus { Pending, Detected, Confirmed, Cancelled, Imported }
+public enum InstallStatus
+{
+    Pending, Detected, Confirmed, Cancelled, Imported,
+    Downloading, Installing, Verifying, Verified, Mismatch, NeedsReview, Failed
+}
 public sealed record InstallBaseline(string Id, string? Version);
 
 public sealed record InstallRecord(
     Guid Id, string ProductId, string Name, string Domain, DateTimeOffset Created,
     string? PlannedPath, string Rule, InstallBaseline[] Before,
     InstallStatus Status = InstallStatus.Pending, DateTimeOffset? Finished = null,
-    string? ActualPath = null, string? Version = null, DateOnly? Registered = null, string? Publisher = null)
+    string? ActualPath = null, string? Version = null, DateOnly? Registered = null, string? Publisher = null,
+    string? InstallerVersion = null, string? PackageHash = null, string? Platform = null,
+    int? ExitCode = null, string? Message = null)
 {
+    [JsonIgnore]
+    public bool InProgress => Status is InstallStatus.Downloading or InstallStatus.Installing or InstallStatus.Verifying;
     [JsonIgnore]
     public bool? PathMatches => PlannedPath == null || ActualPath == null ? null :
         string.Equals(Path.TrimEndingDirectorySeparator(PlannedPath),Path.TrimEndingDirectorySeparator(ActualPath),

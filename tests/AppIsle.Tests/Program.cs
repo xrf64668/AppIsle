@@ -1,6 +1,24 @@
 using AppIsle.Core;
 using System.Text.Json;
 
+if(args is ["--probe-arguments",..])
+{
+    Console.WriteLine(JsonSerializer.Serialize(args.Skip(1)));
+    return;
+}
+
+if(args is ["--check-installers"])
+{
+    // Optional network check. Download and hash both architectures, never launch a package.
+    var packages=InstallerCatalog.All.SelectMany(r=>new[]{(r,r.X64),(r,r.Arm64)});
+    Parallel.ForEachAsync(packages,new ParallelOptions { MaxDegreeOfParallelism=2 },async (pair,token)=>
+    {
+        using var download=await InstallerDownload.Prepare(pair.r,pair.Item2,null,token);
+        Console.WriteLine("Verified "+Path.GetFileName(pair.Item2.Url));
+    }).GetAwaiter().GetResult();
+    return;
+}
+
 int passed = 0;
 void Check(bool ok, string name)
 {
@@ -136,4 +154,5 @@ finally
 }
 InventoryChecks.Run(Check);
 InstallChecks.Run(Check);
+SmartChecks.Run(Check).GetAwaiter().GetResult();
 Console.WriteLine($"{passed} checks passed.");

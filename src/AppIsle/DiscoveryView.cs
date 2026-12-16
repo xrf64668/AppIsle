@@ -26,11 +26,13 @@ public sealed partial class MainWindow
             .Where(pair=>pair.Product!=null).GroupBy(pair=>pair.Product!.Folder)
             .ToDictionary(g=>g.Key,g=>g.Select(pair=>pair.App).ToList());
         inventoryReady=true;
-        var next = State.InstallHistory.Select(r=>r.Status==InstallStatus.Pending && Catalog.ById(r.ProductId) is { } item
-            ? InstallJournal.Review(r,CurrentInstalls(item)) : r).ToList();
+        var next = State.InstallHistory.Select(r=>r.InProgress && r.Id!=runningJob?.Id ? SmartInstall.Interrupted(r,apps) :
+            r.Status==InstallStatus.Pending && Catalog.ById(r.ProductId) is { } item
+                ? InstallJournal.Review(r,CurrentInstalls(item)) : r).ToList();
         int changed=next.Zip(State.InstallHistory).Count(pair=>pair.First!=pair.Second);
-        if (changed>0 && WriteHistory(next)) Notify($"已检测到 {changed} 项安装或版本变化，可在安装记录中查看。");
-        else if(changed==0 && CurrentPage=="安装管理" && installTab==2)
+        if (changed>0 && WriteHistory(next)) Notify($"已更新 {changed} 条记录，可在安装记录中查看。");
+        else if(changed==0 && !SetupBusy && CurrentPage=="安装管理" && installTab==2 &&
+            !State.InstallHistory.Any(r=>r.Id==selectedRecord && r.InstallerVersion!=null))
             Notify(next.Any(r=>r.Status==InstallStatus.Pending)?"已核对，暂未检测到明确的新增安装或版本变化。":"已刷新本机软件，没有待核对的计划。");
     }
 
@@ -128,6 +130,7 @@ public sealed partial class MainWindow
     {
         1=>State.SavedProducts.Contains(p.Folder),
         2=>OnDevice(p).Count>0,
+        3=>InstallerCatalog.Native(p.Folder)!=null,
         _=>true
     }).ToList();
 
@@ -135,7 +138,7 @@ public sealed partial class MainWindow
     {
         var results=CatalogResults();
         if(focusedProduct==null || !results.Contains(focusedProduct))focusedProduct=results.FirstOrDefault();
-        var tabs=Tabs(["全部软件","已收藏","本机已有"],catalogScope,value=>
+        var tabs=Tabs(["全部软件","已收藏","本机已有","智能安装"],catalogScope,value=>
         {catalogScope=value;RenderContent(true);});
         var category=ButtonOf(Row(Text(catalogCategory??"全部分类",13),Glyph("\uE70D",11)),()=>{}, "筛选软件分类",flat:true);
         category.Padding=new(7,4,7,4);
@@ -144,7 +147,7 @@ public sealed partial class MainWindow
             categories.Items.Add(Option(name??"全部分类",catalogCategory==name,()=>
             {catalogCategory=name;RenderContent(true);}));
         category.Flyout=categories;
-        if(LibraryWidth<350){Bar.Children.Add(tabs);Bar.Children.Add(category);}
+        if(LibraryWidth<490){Bar.Children.Add(tabs);Bar.Children.Add(category);}
         else Bar.Children.Add(Pair(tabs,category));
         if(Query.Length==0 && catalogScope==0 && catalogCategory==null)
         {
@@ -191,6 +194,7 @@ public sealed partial class MainWindow
                 go.Background=active && !Dark ? White : Surface;
                 var actions=Row();
                 if (OnDevice(product).Count>0 && LibraryWidth>460) actions.Children.Add(Tag("已安装"));
+                else if(InstallerCatalog.Native(product.Folder)!=null && LibraryWidth>480) actions.Children.Add(Tag("智能安装",true));
                 actions.Children.Add(go);
                 var select=ButtonOf(label,()=>{focusedProduct=product;RenderContent(false);},
                     product.Name+" · 查看详情",flat:true);
@@ -238,9 +242,10 @@ public sealed partial class MainWindow
             }
             RenderContent(false);
         },saved);
-        var install=ButtonOf(Row(Glyph("\uE896",15,Blue),Text("规划安装",14)),()=>PlanFor(product));
+        var installLabel=InstallerCatalog.Native(product.Folder)!=null && OnDevice(product).Count==0?"智能安装":"规划安装";
+        var install=ButtonOf(Row(Glyph("\uE896",15,Blue),Text(installLabel,14)),()=>PlanFor(product));
         install.HorizontalAlignment=Stretch;
-        AutomationProperties.SetName(install,"规划安装");
+        AutomationProperties.SetName(install,installLabel);
         Panel.Children.Add(Pair(install,favorite));
         Panel.Children.Add(Rule());
         SourceCard(product);

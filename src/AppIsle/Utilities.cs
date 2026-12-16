@@ -127,6 +127,8 @@ public sealed partial class MainWindow
         {State.Theme=value;Save();SetTheme();Render();},"外观");
         theme.Width=160;
         Info("外观","切换整个窗口的配色",theme,"\uE790");
+        QuickSettings();
+        Page.Children.Add(Rule());
         Page.Children.Add(Switch("记录从归屿启动的次数和时间",State.RecordLaunches,enabled=>
         {
             State.SetRecording(enabled);

@@ -62,7 +62,7 @@ public sealed partial class MainWindow
             CornerRadius=new(15),Padding=new(16,13,16,15)});
     }
 
-    Task<bool> ConfirmLocked(InstallTicket ticket)
+    Task<bool> ConfirmLocked(InstallTicket ticket,DownloadRecord? cached=null)
     {
         var body=new StackPanel{Spacing=11};
         var recipe=ticket.Recipe;
@@ -76,6 +76,8 @@ public sealed partial class MainWindow
         var hash=Text("SHA-256  "+ticket.Payload.Sha256,12,false,Muted);
         hash.IsTextSelectionEnabled=true;
         body.Children.Add(hash);
+        if(cached!=null)
+            body.Children.Add(Text("将复用 "+Path.GetFileName(cached.FilePath)+"。复制并重新核对官方摘要，文件不可用或不匹配时重新下载。",14,true,Blue));
         body.Children.Add(Text("校验通过后将自动运行官方安装器。主程序按指定路径安装，配置、快捷方式和缓存仍可能保存在其他目录。",14));
         if(recipe.ProductId is "VSCode" or "Python" or "Git")
             body.Children.Add(Text("本次不会要求安装器将软件加入 PATH。",13,false,Muted));
@@ -156,7 +158,9 @@ public sealed partial class MainWindow
         try
         {
             var ticket=InstallTicket.Create(item,State,RuntimeInformation.OSArchitecture);
-            if(!await ConfirmLocked(ticket) || state!=State || item!=plan || SetupBusy || updating)return;
+            var cached=pickedInstaller!=null && InstallerDownload.Matches(pickedInstaller,ticket)
+                ?pickedInstaller:state.Downloads.FirstOrDefault(d=>InstallerDownload.Matches(d,ticket));
+            if(!await ConfirmLocked(ticket,cached) || state!=State || item!=plan || SetupBusy || updating)return;
             var pending=State.InstallHistory.FirstOrDefault(r=>r.ProductId==item.Folder && r.Status==InstallStatus.Pending);
             using var cancel=new CancellationTokenSource();
             setupCancellation=cancel;
@@ -170,9 +174,11 @@ public sealed partial class MainWindow
                 if(downloadBar!=null){downloadBar.IsIndeterminate=false;downloadBar.Value=value;}
                 if(percentLabel!=null)percentLabel.Text=value+"%";
             });
-            using var runtime=new WindowsInstallRuntime(ticket,progress);
+            using var runtime=new WindowsInstallRuntime(ticket,progress,cached);
             Foot.Text="正在检查本机已有安装和目标目录…";
-            bool Persist(InstallRecord record)=>state==State && !readOnly && SaveStage(record);
+            bool Persist(InstallRecord record)=>state==State && !readOnly && SaveStage(
+                cached!=null && record.Status==InstallStatus.Downloading ?
+                    record with {Message="正在准备并核对安装包，优先使用本地副本。"} : record);
             var result=await InstallEngine.Run(ticket,state,pending,runtime,Persist,cancel.Token);
             bool saved=Persist(result);
             if(!saved)Notify("安装记录未能写入，请检查本机存储并重新核对软件。",true);

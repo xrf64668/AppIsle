@@ -78,6 +78,20 @@ static class SmartChecks
             catch(InvalidDataException){blocked=true;}
             check(blocked,"corrupt package blocked");
             var ticket=Create();
+            var local=Path.Combine(temp,"saved.exe");
+            File.WriteAllText(local,"wrong bytes");
+            try
+            {
+                var previous=DownloadHistory.Saved(ticket.Product,local,null,ticket.Recipe) with {Architecture="x64"};
+                check(InstallerDownload.Matches(previous,ticket) &&
+                    !InstallerDownload.Matches(previous with {Version="0"},ticket) &&
+                    !InstallerDownload.Matches(previous with {Architecture="wrong"},ticket) &&
+                    !InstallerDownload.Matches(previous with {LastCheck=DownloadCheck.Mismatch},ticket),
+                    "reuse requires a current version, architecture and recipe");
+                using var failed=await InstallerDownload.TryReuse(ticket,previous,default);
+                check(failed==null && File.ReadAllText(local)=="wrong bytes","do not trust a saved digest or modify the original");
+            }
+            finally {File.Delete(local);}
             var pending=InstallJournal.Create(python,ticket.Plan,[]);
             check(ticket.Begin(pending).Id==pending.Id && Reject(()=>ticket.Begin(pending with {PlannedPath=other})),
                 "same-path pending record reused without silently retargeting");
@@ -170,6 +184,8 @@ static class SmartChecks
             check(stages.SequenceEqual([InstallStatus.Downloading,InstallStatus.Installing,InstallStatus.Verifying,InstallStatus.Verified]),
                 "full stage order");
             var saved=new LibraryStore(db).Load().InstallHistory.Single();
+            check(InstallMonitor.Timings(saved).Count()==3 && InstallMonitor.Timings(saved with {VerifyingAt=null}).Count()==0,
+                "phase durations from persisted timestamps only");
             check(saved.Id==pending.Id && saved.PackageHash==ticket.Payload.Sha256 && saved.ExitCode==0 &&
                 saved.ActualPath==target && saved.PathMatches==true && saved.Version=="3.14.11" && saved.Finished!=null,
                 "persisted automatic evidence");

@@ -152,6 +152,7 @@ public sealed partial class MainWindow
         else Panel.Children.Add(Text("未找到匹配当前架构且带校验值的安装包，可查看项目主页。",13,false,Muted));
         Panel.Children.Add(Rule());
         bool native=InstallerCatalog.Native(item.Folder)!=null;
+        if(!native && package.CanInstall)Panel.Children.Add(Text(package.InstallHint,13,false,Muted));
         if(native || package.CanInstall)
             Panel.Children.Add(PrimaryAction("选择安装目录",()=>PlanFor(item),"\uE8B7"));
         if(package.CanSave)

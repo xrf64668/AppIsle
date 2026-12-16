@@ -140,8 +140,8 @@ public sealed partial class MainWindow
                 try {OnlineInstall.Create(plan,package,path,pending);}
                 catch(Exception ex){block=ex.Message;}
             }
-            body.Children.Add(Text(block??"已匹配 Inno Setup 安装包，安装完成后自动核对实际位置。",13,false,Muted));
-            var install=PrimaryAction("按目录安装",()=>_ = InstallOnline(plan,package),"\uE896");
+            body.Children.Add(Text(block??package.InstallHint,13,false,Muted));
+            var install=PrimaryAction(package.InstallAction,()=>_ = InstallOnline(plan,package),"\uE896");
             install.IsEnabled=block==null;
             body.Children.Add(install);
         }
@@ -163,7 +163,7 @@ public sealed partial class MainWindow
             var job=OnlineInstall.Create(item,package,path,pending);
             var body=new StackPanel{Spacing=9};
             body.Children.Add(Text(package.Hit.Name+"  ·  "+package.Hit.Version,16,true));
-            body.Children.Add(Text(package.Hit.Id+"  ·  "+package.Publisher,13,false,Muted));
+            body.Children.Add(Text(package.Hit.Id+"  ·  "+package.Family+"  ·  "+package.Publisher,13,false,Muted));
             body.Children.Add(Text(path.Path!,15,true));
             body.Children.Add(Text("主页  "+package.Homepage.IdnHost+"\n下载  "+package.Link!.IdnHost,13));
             body.Children.Add(Text("SHA-256  "+package.Digest,12,false,Muted));
@@ -171,7 +171,8 @@ public sealed partial class MainWindow
             var license=new HyperlinkButton{Content="查看软件许可",Padding=new(0)};
             license.Click+=(_,_)=>Try(()=>ShellLibrary.OpenSite(package.License!));
             body.Children.Add(license);
-            if(!await Confirm("确认按目录安装",body,"同意并安装") || state!=State || plan!=item ||
+            var consent=await ConfirmInstaller(body,package);
+            if(!consent.Accepted || state!=State || plan!=item ||
                 updating || transfer!=null || SetupBusy || savingPlan)return;
             using var busy=new CancellationTokenSource();
             setupCancellation=busy;
@@ -181,12 +182,13 @@ public sealed partial class MainWindow
                 if(inventory.Any(a=>a.Install!=null && (OnlineInstall.Matches(package.Hit.Name,a.Install) ||
                     InstallJournal.Identify(a)==item)))throw new InvalidOperationException("已找到本机安装，未执行覆盖或升级。");
                 if(state!=State || InstallPaths.Resolve(state,item)!=path)throw new InvalidOperationException("安装目录已变化，请重新确认。");
+                job=job with {Started=DateTimeOffset.Now};
                 if(!SaveStage(job))return;
                 InstallRecord result;
                 try
                 {
-                    int exit=await OnlineCatalog.Install(package,path.Path!);
-                    job=job with {Status=InstallStatus.Verifying,ExitCode=exit,Message="正在核对系统安装位置。"};
+                    int exit=await OnlineCatalog.Install(package,path.Path!,consent.AllowDefaultLocation);
+                    job=job with {Status=InstallStatus.Verifying,ExitCode=exit,VerifyingAt=DateTimeOffset.Now,Message="正在核对系统安装位置。"};
                     SaveStage(job);
                     for(int pass=0;;pass++)
                     {
@@ -207,5 +209,18 @@ public sealed partial class MainWindow
             finally {StopTracking();setupCancellation=null;runningJob=null;RenderContent(false);}
         }
         catch(Exception ex){Notify(ex.Message,true);}
+    }
+
+    async Task<(bool Accepted,bool AllowDefaultLocation)> ConfirmInstaller(StackPanel body,PackageDetails package)
+    {
+        if(!package.NeedsConsent)return (await Confirm("确认按目录安装",body,"同意并安装"),false);
+        var consent=new CheckBox{Content=Text("我接受安装器可能改用默认目录，仅限本次。",14)};
+        body.Children.Add(consent);
+        var dialog=new ContentDialog{Title="确认安装位置",Content=body,XamlRoot=Root.XamlRoot,
+            RequestedTheme=Root.RequestedTheme,PrimaryButtonText="同意并尝试安装",CloseButtonText="取消",IsPrimaryButtonEnabled=false};
+        consent.Checked+=(_,_)=>dialog.IsPrimaryButtonEnabled=true;
+        consent.Unchecked+=(_,_)=>dialog.IsPrimaryButtonEnabled=false;
+        bool accepted=await dialog.ShowAsync()==ContentDialogResult.Primary && consent.IsChecked==true;
+        return (accepted,accepted);
     }
 }

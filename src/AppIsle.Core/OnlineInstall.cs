@@ -47,6 +47,7 @@ public static class OnlineInstall
         var task=InstallJournal.Create(product,path,[]);
         return task with {Id=pending?.Id??task.Id,Created=pending?.Created??task.Created,
             Started=DateTimeOffset.Now,Status=InstallStatus.Installing,PackageId=package.Hit.Id,PackageName=package.Hit.Name,
+            InstallerFamily=package.Family,
             InstallerVersion=package.Hit.Version,PackageHash=package.Digest,Platform=OnlineCatalog.ArchitectureName,
             Publisher=package.Publisher,Message="WinGet 正在校验下载并按指定目录安装，请保持归屿打开。"};
     }
@@ -89,8 +90,24 @@ public static class OnlineInstall
         if(task.ExitCode is not (0 or null))return SmartInstall.End(next,InstallStatus.Failed,
             $"WinGet 未完成安装（0x{task.ExitCode:X8}），请检查是否已安装、需要许可或缺少依赖。");
         if(next.PathMatches==false)return SmartInstall.End(next,InstallStatus.Mismatch,"系统登记位置与指定路径不同，未移动或删除文件。");
-        bool verified=task.ExitCode==0 && next.PathMatches==true && HasProgram(task,next.ActualPath!);
+        bool verified=task.ExitCode==0 && next.PathMatches==true &&
+            (HasProgram(task,next.ActualPath!) || MainProgram(task)==null && HasRegisteredExecutable(next.ActualPath!,record?.Icon));
         return verified ? SmartInstall.End(next,InstallStatus.Verified,"已核对系统安装位置和目录中的程序文件。") :
             SmartInstall.End(next,InstallStatus.NeedsReview,"无法同时确认安装结果、登记位置和程序文件，请手动核对。");
+    }
+
+    // Some programs keep their main executable below bin/<architecture>. Follow only
+    // the registered EXE inside the exact location, without walking unrelated folders.
+    static bool HasRegisteredExecutable(string path,string? icon)
+    {
+        if(icon==null || !Path.IsPathFullyQualified(icon) || !icon.EndsWith(".exe",StringComparison.OrdinalIgnoreCase) ||
+            Path.GetFileName(icon).StartsWith("unins",StringComparison.OrdinalIgnoreCase))return false;
+        try
+        {
+            string file=Path.GetFullPath(icon);
+            return file.StartsWith(Path.TrimEndingDirectorySeparator(path)+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)
+                && SmartInstall.HasProgram(Path.GetDirectoryName(file)!,Path.GetFileName(file));
+        }
+        catch(Exception ex) when(ex is ArgumentException or IOException or NotSupportedException){return false;}
     }
 }

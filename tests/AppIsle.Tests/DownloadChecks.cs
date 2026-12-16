@@ -18,6 +18,10 @@ static class DownloadChecks
         var folder=Directory.CreateTempSubdirectory("appisle-download-checks-").FullName;
         var db=Path.Combine(folder,"test.db");
         var path=Path.Combine(folder,"sample package.msi");
+        check(LocalInstaller.Identify(".exe","MZ Inno Setup Setup Data (6.2)"u8)=="Inno Setup" &&
+            LocalInstaller.Identify(".exe",[77,90,239,190,173,222,.."NullsoftInst"u8])=="NSIS","identify local installer hints without execution");
+        check(LocalInstaller.Identify(".zip","PK\u0003\u0004data"u8).StartsWith("ZIP") &&
+            LocalInstaller.Identify(".exe","PK\u0003\u0004data"u8).Contains("未确认"),"mismatched file names do not authorize installation");
         byte[] data=[1,2,3,4,5];
         string digest=Convert.ToHexString(SHA256.HashData(data));
         var package=new PackageDetails(new("Test.Sample","Sample","1.0"),"Example",new("https://example.org/"),
@@ -25,6 +29,9 @@ static class DownloadChecks
         try
         {
             File.WriteAllBytes(path,data);
+            var unknown=await LocalInstaller.Inspect(path,default);
+            check(unknown.Known==null && unknown.Digest==digest && unknown.Kind.Contains("未确认"),
+                "a local file outside pinned payloads can only be inspected");
             var record=DownloadHistory.Saved(package.ToProduct(),path,package,null);
             check(DownloadHistory.Occupied(folder,Path.GetFileName(path)) && !DownloadHistory.Occupied(folder,package.DownloadName)
                 && package.DownloadName=="Test.Sample-1.0-"+OnlineCatalog.ArchitectureName+".msi",

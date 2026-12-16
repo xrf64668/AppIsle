@@ -67,6 +67,28 @@ public sealed partial class MainWindow
                 await stream.AsStreamForRead().CopyToAsync(file);
             }
             await Capture("library");
+            if(Environment.GetCommandLineArgs().Contains("--check-hotkey"))
+                QuickHotKey.CheckWindow(WinRT.Interop.WindowNative.GetWindowHandle(this));
+            var beforeQuick=model.Apps;
+            var samples=beforeQuick.Where(a=>a.CanOpen && a.Name is "记事本" or "计算器" or "画图" or
+                "终端" or "截图工具" or "Visual Studio Code" or "Google Chrome" or "Microsoft Edge").ToList();
+            if(samples.Count>=3)model.Apps=samples;
+            ShowQuick();
+            await Capture("quick",quick!.Content);
+            if(quickItems.Count>1)
+            {
+                SelectQuick(-1);
+                if(quickIndex!=quickItems.Count-1)throw new InvalidOperationException("Keyboard selection failed");
+            }
+            quickQuery!.Text="no-result-"+Guid.NewGuid();
+            await Task.Delay(150);
+            if(quickItems.Count!=0 || hotKey?.Registered==true)throw new InvalidOperationException("Quick filter failed");
+            HideQuick();
+            model.Apps=beforeQuick;
+            if(quickVisible || quickQuery.Text!="")throw new InvalidOperationException("Quick dismissal failed");
+            ShowQuick();
+            await Task.Delay(200);
+            HideQuick();
             State.View=1; Render();
             SetQuery(new(AppIsle.Core.AppScope.Installed,AppIsle.Core.AppOrder.Size));
             if(visibleRows.Any(a=>a.Install==null))throw new InvalidOperationException("Scope filter failed");
@@ -151,6 +173,20 @@ public sealed partial class MainWindow
                         throw new InvalidOperationException("Sublime Text installer lookup failed");
                     await Capture("sublime-plan");
                     State.InstallRoot=previous;
+                    var obs=Catalog.ById("OBS")!;
+                    PlanFor(obs);
+                    await QueryInstaller(obs);
+                    if(sources.GetValueOrDefault(obs.Folder) is not {Family:"NSIS",NeedsConsent:true} detectedPackage)
+                        throw new InvalidOperationException("Generic installer recognition failed");
+                    await Capture("nsis-plan");
+                    var consentPanel=new StackPanel();
+                    var consent=ConfirmInstaller(consentPanel,detectedPackage);
+                    await Task.Delay(450);
+                    var checkbox=consentPanel.Children.OfType<CheckBox>().Single();
+                    if(checkbox.IsChecked==true || consent.IsCompleted)throw new InvalidOperationException("Consent must be opt-in");
+                    checkbox.IsChecked=true;
+                    await SubmitDialog(consent);
+                    if(await consent!=(true,true) || SetupBusy)throw new InvalidOperationException("Consent validation failed");
                 }
                 Navigate("找软件");
                 Search.Text="谷歌浏览器官网下载";
@@ -296,6 +332,20 @@ public sealed partial class MainWindow
             ShowDownloads();
             if(State.Downloads.Count!=0 || installTab!=DownloadsTab)throw new InvalidOperationException("Empty downloads failed");
             await Capture("downloads-empty");
+            var untrusted=Path.Combine(App.DataPath,"Example-setup.exe");
+            try
+            {
+                File.WriteAllBytes(untrusted,"MZ test Inno Setup Setup Data (test)"u8.ToArray());
+                var inspecting=InspectInstaller(untrusted);
+                await Task.Delay(450);
+                var inspectionPopup=VisualTreeHelper.GetOpenPopupsForXamlRoot(Root.XamlRoot).First(p=>p.Child!=null);
+                await Capture("identify-local",inspectionPopup.Child);
+                await SubmitDialog(inspecting,"Example");
+                if(CurrentPage!="找软件" || Query!="Example" || pickedInstaller!=null || SetupBusy || onlineQuery!=null)
+                    throw new InvalidOperationException("Unknown local file should only prefill local search");
+                ShowDownloads();
+            }
+            finally {File.Delete(untrusted);}
             var rootBefore=State.InstallRoot;
             SetDownloadFolder(App.DataPath);
             if(store.Load().DownloadFolder!=App.DataPath || State.InstallRoot!=rootBefore)

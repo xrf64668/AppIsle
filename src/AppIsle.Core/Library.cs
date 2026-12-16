@@ -104,6 +104,7 @@ public sealed class Preferences
     public HashSet<string> SavedProducts { get; set; } = [];
     public string Theme { get; set; } = "浅色";
     public bool CheckUpdates { get; set; } = true;
+    public bool QuickHotKey { get; set; }
 
     public string Group(Entry app)
     {

@@ -5,6 +5,22 @@ public enum InstallActivity { Preparing, Writing, ProgramPresent, Registered, Di
 
 public static class InstallMonitor
 {
+    public static IEnumerable<(string Title,string Duration)> Timings(InstallRecord job)
+    {
+        if(job.Started is not { } start || job.VerifyingAt is not { } check || job.Finished is not { } finish ||
+            finish<check || check<start)return [];
+        static string Seconds(TimeSpan time)=>time.TotalSeconds<0.1?"< 0.1 秒":$"{time.TotalSeconds:0.#} 秒";
+        List<(string,string)> times=[];
+        if(job.InstallerStarted is { } launch && launch>=start && launch<=check)
+        {
+            times.Add((job.ReusedDownload?"复用本地包并校验":"准备、下载与校验",Seconds(launch-start)));
+            times.Add(("安装器执行",Seconds(check-launch)));
+        }
+        else if(job.PackageId!=null)times.Add(("WinGet 下载与安装",Seconds(check-start)));
+        times.Add(("核对位置",Seconds(finish-check)));
+        return times;
+    }
+
     public static InstallActivity Observe(InstallRecord job,Func<List<Entry>> inventory)
     {
         if(job.Status!=InstallStatus.Installing || job.PlannedPath is not { } folder ||

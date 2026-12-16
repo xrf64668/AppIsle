@@ -14,6 +14,49 @@ public sealed class InstallerDownload : IDisposable
     public string FileName=>locked.Name;
     InstallerDownload(FileStream file)=>locked=file;
 
+    public static bool Matches(DownloadRecord item,InstallTicket ticket) =>
+        item.ProductId==ticket.Recipe.ProductId && item.Version==ticket.Recipe.Version &&
+        item.Architecture==ticket.Arch.ToString().ToLowerInvariant() && item.Bytes is >0 and <=Limit &&
+        item.FilePath.EndsWith(".exe",StringComparison.OrdinalIgnoreCase) &&
+        item.LastCheck is null or DownloadCheck.Match &&
+        string.Equals(item.Sha256,ticket.Payload.Sha256,StringComparison.OrdinalIgnoreCase);
+
+    // History is only a hint. Copy into a clean working directory, check the current recipe's
+    // digest on the exact copy, and retain the read lock. Never execute anything from Downloads.
+    public static async Task<InstallerDownload?> TryReuse(InstallTicket ticket,DownloadRecord item,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if(!Matches(item,ticket) || InstallerCatalog.Find(ticket.Product.Folder)!=ticket.Recipe ||
+            ticket.Recipe.For(ticket.Arch)!=ticket.Payload)return null;
+        var directory=Directory.CreateTempSubdirectory("AppIsle-setup-").FullName;
+        string file=Path.Combine(directory,"setup.exe");
+        FileStream? handle=null;
+        bool ready=false;
+        try
+        {
+            await Task.Run(()=>
+            {
+                var source=DownloadHistory.LocalFile(item.FilePath);
+                using var input=new FileStream(source,FileMode.Open,FileAccess.Read,FileShare.Read);
+                if(input.Length!=item.Bytes)throw new InvalidDataException();
+                File.Copy(source,file,false);
+                if(File.GetAttributes(file).HasFlag(FileAttributes.ReadOnly))
+                    File.SetAttributes(file,File.GetAttributes(file)&~FileAttributes.ReadOnly);
+            },token).ConfigureAwait(false);
+            handle=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.Read,81920,true);
+            await Verify(handle,ticket.Payload.Sha256,token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            ready=true;
+            return new(handle);
+        }
+        catch(Exception ex) when(ex is InvalidDataException or IOException or UnauthorizedAccessException or ArgumentException)
+        {return null;}
+        finally
+        {
+            if(!ready){handle?.Dispose();Cleanup(file);}
+        }
+    }
+
     public static async Task<InstallerDownload> Prepare(Installer recipe, Payload payload,
         IProgress<int>? progress, CancellationToken token)
     {

@@ -4,9 +4,10 @@ using System.Runtime.InteropServices;
 
 namespace AppIsle;
 
-internal sealed class WindowsInstallRuntime(InstallTicket ticket,IProgress<int> progress) : IInstallRuntime
+internal sealed class WindowsInstallRuntime(InstallTicket ticket,IProgress<int> progress,DownloadRecord? cached) : IInstallRuntime
 {
     InstallerDownload? download;
+    public bool ReusedDownload {get;private set;}
 
     public Task<List<Entry>> Inventory()=>ShellLibrary.OnSta(()=>InstalledApps.Enrich([]));
 
@@ -20,7 +21,9 @@ internal sealed class WindowsInstallRuntime(InstallTicket ticket,IProgress<int> 
             var probe=Path.Combine(folder,".appisle-"+Guid.NewGuid().ToString("N")+".tmp");
             using var test=new FileStream(probe,FileMode.CreateNew,FileAccess.Write,FileShare.None,1,FileOptions.DeleteOnClose);
         }
-        download=await InstallerDownload.Prepare(ticket.Recipe,ticket.Payload,progress,token);
+        if(cached!=null)download=await InstallerDownload.TryReuse(ticket,cached,token);
+        ReusedDownload=download!=null;
+        download??=await InstallerDownload.Prepare(ticket.Recipe,ticket.Payload,progress,token);
     }
 
     public async Task<int> Launch()

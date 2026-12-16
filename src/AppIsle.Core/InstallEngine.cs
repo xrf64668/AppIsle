@@ -4,6 +4,7 @@ namespace AppIsle.Core;
 
 public interface IInstallRuntime : IDisposable
 {
+    bool ReusedDownload=>false;
     Task<List<Entry>> Inventory();
     Task Download(CancellationToken token);
     Task<int> Launch();
@@ -28,11 +29,12 @@ public static class InstallEngine
         {
             await runtime.Download(token);
             await CheckFresh();
-            var ready=job with {Status=InstallStatus.Installing,Message="安装包校验通过，正在按锁定路径安装。"};
+            var ready=job with {Status=InstallStatus.Installing,InstallerStarted=DateTimeOffset.Now,
+                ReusedDownload=runtime.ReusedDownload,Message="安装包校验通过，正在按锁定路径安装。"};
             if(!commit(ready))return SmartInstall.End(job,InstallStatus.Failed,"无法保存安装状态，安装器未启动。");
             job=ready;
             int exit=await runtime.Launch();
-            job=job with {Status=InstallStatus.Verifying,ExitCode=exit,Message="正在读取 Windows 登记信息并核对主程序位置。"};
+            job=job with {Status=InstallStatus.Verifying,ExitCode=exit,VerifyingAt=DateTimeOffset.Now,Message="正在读取 Windows 登记信息并核对主程序位置。"};
             commit(job);
             for(int attempt=0;;attempt++)
             {

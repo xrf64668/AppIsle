@@ -65,7 +65,21 @@ static class OnlineChecks
         var missing=Parse(metadata.Replace(digest,"123"));
         check(!missing.CanInstall && !missing.CanSave,"missing SHA disables download and install");
         var msi=Parse(metadata.Replace("inno","msi").Replace(".exe",".msi"));
-        check(msi.CanSave && !msi.CanInstall,"MSI download without guessing a directory property");
+        check(msi.CanSave && msi.CanInstall && msi.NeedsConsent && !package.NeedsConsent,
+            "MSI location is best effort and needs separate consent");
+        foreach(var otherType in new[]{"wix","nullsoft","burn"})
+        {
+            var typed=(otherType=="wix"?msi:package) with {Type=otherType};
+            check(typed is {CanInstall:true,NeedsConsent:true} && typed.Family!=null &&
+                !(typed with {License=null}).CanInstall && !(typed with {Digest=null}).CanInstall,"typed install "+otherType);
+        }
+        check(!(package with {Type="msi"}).CanInstall && !(msi with {Type="nullsoft"}).CanInstall &&
+            !(package with {Type="exe"}).CanInstall && !(msi with {Type="msix"}).CanInstall,
+            "no silent installation for unknown, mismatched or packaged apps");
+        bool blocked=false;
+        try {await OnlineCatalog.Install(msi,"",false);}
+        catch(InvalidOperationException ex){blocked=ex.Message.Contains("未同意");}
+        check(blocked,"refuse a generic location attempt before any network or process when consent is missing");
         check(!Parse(metadata.Replace("true","false")).CanSave,"offline distribution restriction");
         check(Reject(()=>OnlineCatalog.ReadDetails("Git.Git",metadata)) && Reject(()=>Parse(metadata.Replace("https:","http:"))),
             "mismatched identity or insecure homepage");
@@ -100,8 +114,9 @@ static class OnlineChecks
             check(target==Path.Combine(root,"Tool") && path.Rule.Contains("实用工具"),"new software uses category rule");
             var job=OnlineInstall.Create(product,package,path,null) with {Status=InstallStatus.Verifying,ExitCode=0};
             check(job.PackageId=="Example.Tool" && job.PackageHash==digest,"store exact download metadata");
-            check(Reject(()=>OnlineInstall.Create(product,other,path,null)) && Reject(()=>OnlineInstall.Create(product,msi,path,null)),
+            check(Reject(()=>OnlineInstall.Create(product,other,path,null)) && Reject(()=>OnlineInstall.Create(product,portable,path,null)),
                 "refuse wrong or incompatible package");
+            check(OnlineInstall.Create(product,msi,path,null).InstallerFamily=="Windows Installer","record detected installer family");
             var entry=new Entry("id","Example Tool",null){Install=new("key","Example Tool version 1.2.3","1.2.3","Example",target)};
             var pending=InstallJournal.Create(product,path,[entry.Install]);
             check(pending.PackageId==package.Hit.Id && InstallJournal.Review(pending,[entry.Install])==pending &&
@@ -109,6 +124,17 @@ static class OnlineChecks
                 "manual plans for new software track the original version");
             check(SmartInstall.Inspect(job,[entry]).Status==InstallStatus.NeedsReview,"registry without program file");
             Directory.CreateDirectory(target);
+            string bin=Directory.CreateDirectory(Path.Combine(target,"bin")).FullName;
+            string nested=Path.Combine(bin,"editor.exe");
+            try
+            {
+                File.WriteAllText(nested,"marker");
+                var registeredExe=entry with {Install=entry.Install with {Icon=nested}};
+                check(OnlineInstall.Inspect(job,[registeredExe]).Status==InstallStatus.Verified &&
+                    OnlineInstall.Inspect(job,[entry]).Status==InstallStatus.NeedsReview,
+                    "confirm a registered nested executable only with evidence");
+            }
+            finally {File.Delete(nested);Directory.Delete(bin);}
             File.WriteAllText(exe,"app");
             var sublimePackage=package with {Hit=new("SublimeHQ.SublimeText.4","Sublime Text 4","4.0.0.421500")};
             var sublime=OnlineInstall.ProductFor(sublimePackage);

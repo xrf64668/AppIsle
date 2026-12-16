@@ -11,17 +11,31 @@ public sealed record PackageHit(string Id,string Name,string Version);
 public sealed record PackageDetails(PackageHit Hit,string Publisher,Uri Homepage,Uri? License,
     string Type,Uri? Link,string? Digest,bool Downloadable)
 {
-    public string? Suffix=>Link is null?null:Path.GetExtension(Link.AbsolutePath).ToLowerInvariant();
+    public string? Suffix=>Link is {IsAbsoluteUri:true}?Path.GetExtension(Link.AbsolutePath).ToLowerInvariant():null;
     public bool CanSave=>Downloadable && Digest!=null && Suffix is ".exe" or ".msi";
     public string DownloadName=>Hit.Id+"-"+Hit.Version+"-"+OnlineCatalog.ArchitectureName+Suffix;
-    public bool CanInstall=>Type=="inno" && Suffix==".exe" && Digest!=null && License!=null;
+    // Only allow format/suffix pairs for which WinGet supplies its own location switch.
+    public string? Family=>(Type,Suffix) switch
+    {
+        ("inno",".exe")=>"Inno Setup", ("nullsoft",".exe")=>"NSIS",
+        ("wix",".msi")=>"WiX MSI", ("msi",".msi")=>"Windows Installer",
+        ("burn",".exe")=>"WiX Burn", _=>null
+    };
+    public bool CanInstall=>Family!=null && Digest is {Length:64} && Digest.All(char.IsAsciiHexDigit) &&
+        License is {IsAbsoluteUri:true} && OnlineCatalog.Website(License.AbsoluteUri)!=null &&
+        OnlineCatalog.Website(Link!.AbsoluteUri)!=null;
+    public bool NeedsConsent=>CanInstall && Type!="inno";
+    public string InstallAction=>NeedsConsent?"尝试按目录安装":"按目录安装";
     public string InstallHint=>this switch
     {
-        {CanInstall:true}=>"支持按目录安装",
+        {NeedsConsent:true}=>$"识别为 {Family}。可请求指定目录，安装器可能改用默认位置。",
+        {CanInstall:true}=>$"已识别 {Family}，可按目录安装。",
         {Link:null}=>"未找到适用于当前系统架构的安装包，可前往项目主页查看。",
         {Digest:null}=>"缺少有效版本或 SHA-256，无法核对安装包。请到项目主页查看。",
-        {Suffix:".zip"}=>"当前版本只查到便携压缩包，未找到可指定目录的安装器。",
-        {Type:"inno",License:null}=>"未找到可核对的许可链接，请在安装向导中阅读并确认。",
+        {Suffix:".zip"}=>"当前版本提供便携压缩包，未找到可指定目录的安装器。",
+        {Family:not null,License:null}=>$"识别为 {Family}，未找到许可链接。请在安装向导中阅读并确认。",
+        {Suffix:".msix" or ".msixbundle" or ".appx" or ".appxbundle"}=>"由 Windows 管理应用包位置，请使用系统安装方式。",
+        {Suffix:".exe"}=>"未能确定 EXE 的目录参数，请在安装向导中选择位置。",
         _=>"此安装包尚未适配目录参数，请在安装向导中选择位置。"
     };
     public Product ToProduct()=>new(Hit.Name,Publisher,"其他",Homepage.AbsoluteUri,"WinGet."+Hit.Id);
@@ -105,17 +119,24 @@ public static partial class OnlineCatalog
         string path=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "Microsoft","WindowsApps","winget.exe");
         if(!File.Exists(path))throw new InvalidOperationException("未找到 WinGet。请检查 Windows 的「应用安装程序」，仍可使用内置清单。");
-        var start=new ProcessStartInfo(path){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,
-            RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8};
+        // An installer may leave descendants running. Don't wait for inherited output pipes after WinGet exits.
+        var start=new ProcessStartInfo(path){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=!installing,
+            RedirectStandardError=!installing,StandardOutputEncoding=installing?null:Encoding.UTF8,
+            StandardErrorEncoding=installing?null:Encoding.UTF8};
         foreach(var arg in args.Concat(["--disable-interactivity","--output-locale","en-US"]))start.ArgumentList.Add(arg);
         token.ThrowIfCancellationRequested();
         using var child=Process.Start(start)??throw new InvalidOperationException("未能启动 WinGet。");
+        if(installing)
+        {
+            await child.WaitForExitAsync().ConfigureAwait(false);
+            return (child.ExitCode,"");
+        }
         var stdout=child.StandardOutput.ReadToEndAsync();
         var stderr=child.StandardError.ReadToEndAsync();
         using var limit=CancellationTokenSource.CreateLinkedTokenSource(token);
-        if(!installing)limit.CancelAfter(TimeSpan.FromSeconds(seconds));
+        limit.CancelAfter(TimeSpan.FromSeconds(seconds));
         try {await child.WaitForExitAsync(limit.Token).ConfigureAwait(false);}
-        catch(OperationCanceledException) when(!installing)
+        catch(OperationCanceledException)
         {
             try {if(!child.HasExited)child.Kill();}catch(InvalidOperationException){}
             await child.WaitForExitAsync().ConfigureAwait(false);
@@ -168,7 +189,7 @@ public static partial class OnlineCatalog
         var result=await Command(args,token).ConfigureAwait(false);
         if(result.Code!=0)throw new InvalidOperationException("无法读取该软件的发行资料，请稍后重试。");
         var original=ReadDetails(id,result.Output);
-        if(original.Type=="inno" || original.License==null || !ValidVersion(original.Hit.Version))return original;
+        if(original.CanInstall || original.License==null || !ValidVersion(original.Hit.Version))return original;
         try
         {
             var alternate=await Command([..args,"--version",original.Hit.Version,"--installer-type","inno"],token,8)
@@ -185,13 +206,15 @@ public static partial class OnlineCatalog
             throw new InvalidDataException("软件源或版本已变化，请重新查询再确认。");
         List<string> args=["--id",package.Hit.Id,"--exact","--source","winget","--version",package.Hit.Version,
             "--architecture",ArchitectureName,"--skip-dependencies"];
-        if(package.Type=="inno")args.AddRange(["--installer-type","inno"]);
+        if(package.Family!=null)args.AddRange(["--installer-type",package.Type]);
         return args;
     }
 
-    public static async Task<int> Install(PackageDetails package,string target)
+    public static async Task<int> Install(PackageDetails package,string target,bool allowDefaultLocation)
     {
         if(!package.CanInstall)throw new InvalidOperationException("此安装器未适配目录参数。");
+        if(package.NeedsConsent && !allowDefaultLocation)
+            throw new InvalidOperationException("未同意安装器可能更改目标位置，已取消安装。");
         var args=await Pinned(package,CancellationToken.None).ConfigureAwait(false);
         InstallTicket.CheckFolder(target);
         var result=await Command(["install",..args,"--location",target,

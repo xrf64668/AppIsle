@@ -73,8 +73,8 @@ public sealed partial class MainWindow
             }
             else if(sources.TryGetValue(plan.Folder,out var package) && package.CanInstall)
             {
-                Panel.Children.Add(Text("按目录安装",15,true));
-                Panel.Children.Add(Text("使用 Microsoft WinGet 的 Inno Setup 目录参数，安装器可能有自己的限制。安装后请查看核对结果。",13,false,Muted));
+                Panel.Children.Add(Text(package.InstallAction,15,true));
+                Panel.Children.Add(Text(package.InstallHint+" 由 WinGet 传入路径，完成后核对实际位置。",13,false,Muted));
             }
             else if(!sources.ContainsKey(plan.Folder))
             {
@@ -173,7 +173,7 @@ public sealed partial class MainWindow
             else {Page.Children.Add(both);Page.Children.Add(save);}
         }
         Foot.Text=runningJob!=null?runningJob.Name+" · "+StatusName(runningJob.Status):
-            "手动安装仅保存计划，智能安装需要单独确认";
+            "可拖入本地安装包识别格式  ·  安装前需单独确认";
     }
 
     void RenderRules()

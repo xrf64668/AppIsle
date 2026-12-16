@@ -25,14 +25,27 @@ if(args is ["--check-online"])
         {
             if(OnlineCatalog.ArchitectureName=="x64")
             {
+                foreach(var (id,family) in new[]{("Tencent.WeChat","NSIS"),("OBSProject.OBSStudio","NSIS"),
+                    ("VideoLAN.VLC","WiX MSI"),("OpenJS.NodeJS.LTS","WiX MSI")})
+                {
+                    var candidate=await OnlineCatalog.Details(id,token);
+                    if(!candidate.NeedsConsent || candidate.Family!=family)throw new InvalidDataException("Check new installer for "+id);
+                    Console.WriteLine(id+" → "+candidate.Family);
+                }
                 var sublime=await OnlineCatalog.Details("SublimeHQ.SublimeText.4",token);
                 if(!sublime.CanInstall || !sublime.CanSave || sublime.Link?.IdnHost!="download.sublimetext.com")
                     throw new InvalidDataException("Expected the matching Sublime Text setup executable");
                 string setup=await OnlineCatalog.Download(sublime,temp,token);
+                var identified=await LocalInstaller.Inspect(setup,token);
+                if(identified.Kind!="Inno Setup" || identified.Digest!=sublime.Digest || identified.Known!=null)
+                    throw new InvalidDataException("Local format probe failed: "+identified.Kind);
                 Console.WriteLine("Downloaded and verified "+sublime.Link.AbsolutePath+" ("+sublime.Type+", "+new FileInfo(setup).Length+" bytes)");
             }
             var editor=await OnlineCatalog.Details("Notepad++.Notepad++",token);
             var path=await OnlineCatalog.Download(editor,temp,token);
+            var local=await LocalInstaller.Inspect(path,token);
+            if(local.Kind!="Windows Installer (MSI)" || local.Digest!=editor.Digest)
+                throw new InvalidDataException("Local MSI format probe failed");
             var entry=DownloadHistory.Saved(OnlineInstall.ProductFor(editor),path,editor,null);
             if(await DownloadHistory.Check(entry,token)!=DownloadCheck.Match)throw new InvalidDataException("WinGet recheck failed");
             Console.WriteLine("Downloaded and verified "+Path.GetFileName(path));
@@ -43,7 +56,16 @@ if(args is ["--check-online"])
                 if(package==git.For(System.Runtime.InteropServices.RuntimeInformation.OSArchitecture))
                 {
                     var native=DownloadHistory.Saved(Catalog.ById("Git")!,saved,null,git);
+                    if((await LocalInstaller.Inspect(saved,token)).Known?.Folder!="Git")
+                        throw new InvalidDataException("Local Git digest lookup failed");
                     if(await DownloadHistory.Check(native,token)!=DownloadCheck.Match)throw new InvalidDataException("Git recheck failed");
+                    var ticket=InstallTicket.Create(Catalog.ById("Git")!,new Preferences{InstallRoot=temp},
+                        System.Runtime.InteropServices.RuntimeInformation.OSArchitecture);
+                    var clock=System.Diagnostics.Stopwatch.StartNew();
+                    using var reused=await InstallerDownload.TryReuse(ticket,native,token);
+                    if(reused==null || reused.FileName==saved || !File.Exists(reused.FileName))
+                        throw new InvalidDataException("Git download was not reused");
+                    Console.WriteLine($"Reused {native.Bytes} bytes via verified isolated copy in {clock.ElapsedMilliseconds} ms");
                 }
                 Console.WriteLine("Verified "+Path.GetFileName(saved));
             }
@@ -90,6 +112,14 @@ var entries = new[]
     new Entry("music","Spotify",null), new Entry("unknown","Local",null), new Entry("chat","微信",null)
 };
 var state=new Preferences();
+var quick=new Preferences();
+quick.Record(entries[4]);
+Check(!quick.QuickHotKey && QuickSearch.Find(entries,quick,"")[0]==entries[4],"global hot key off by default, recent launch first");
+Check(QuickSearch.Find(entries,quick,"vscode").Single()==entries[0] &&
+    QuickSearch.Find(entries,quick,"weixin").Single()==entries[4],"launcher searches common names and aliases");
+Check(QuickSearch.Find([new("unavailable","Git",null){Missing=true},new("only","Git",null){InstallOnly=true},..entries],
+    quick,"git").Single()==entries[1],"only launchable results");
+Check(QuickSearch.Find([new("other","Git Extensions",null),..entries],quick,"git",1).Single()==entries[1],"exact name before partial hits");
 state.SeedSpaces(entries);
 Check(state.Spaces.Count==3 && state.Spaces[1].Tiles.Count==3, "initial workspaces");
 Check(state.Spaces[2].Tiles.Single().Key=="music", "entertainment");

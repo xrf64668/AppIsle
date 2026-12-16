@@ -72,6 +72,7 @@ public sealed partial class MainWindow : Window
             ready = true;
             Render();
             await Scan();
+            if(!readOnly && State.QuickHotKey)ApplyHotKey(true);
             if (readOnly) Notify("无法读取本地设置。本次使用临时布局，不会覆盖原数据。", true);
             if (App.Smoke) await SmokeTest();
             else if (!App.TestUI && State.CheckUpdates) await CheckUpdates(false);
@@ -103,6 +104,8 @@ public sealed partial class MainWindow : Window
             _=SearchWeb();
         };
         SetupLibraryInput();
+        SetupQuickAccess();
+        SetupInstallerDrop();
         BindKey(VirtualKey.K, VirtualKeyModifiers.Control, () =>
         {
             if(CurrentPage=="安装管理")Navigate("找软件");
@@ -248,6 +251,7 @@ public sealed partial class MainWindow : Window
                 try
                 {
                     model.State = store.Load();
+                    ApplyHotKey(State.QuickHotKey);
                     readOnly = editing = false;
                     history.Clear(); history.Add(("我的应用", "",new())); position = 0;
                     model.PageName = "我的应用";
@@ -424,6 +428,9 @@ public sealed partial class MainWindow : Window
         Views.Children.Clear(); Actions.Children.Clear(); Tools.Children.Clear();
         Search.Width = CurrentPage=="找软件" ? Math.Min(330, Root.ActualWidth*.30) : Root.ActualWidth < 1040 ? 146 : 198;
         SearchBox.Visibility = CurrentPage is "设置" or "安装管理" ? Visibility.Collapsed : Visibility.Visible;
+        if(CurrentPage=="安装管理")
+            Actions.Children.Add(ButtonOf(Row(Glyph("\uE8B7",15,Blue),Text("识别本地安装包",14,true,Blue)),
+                ()=>_ = PickInstaller(),"选择文件或拖入安装管理",flat:true));
         Search.PlaceholderText = CurrentPage switch {
             "找软件"=>"软件名称 · Enter 搜官网","目录整理"=>"搜索目录","环境变量"=>"搜索 PATH",_=>"搜索应用"};
         if(CurrentPage=="找软件")
@@ -451,6 +458,7 @@ public sealed partial class MainWindow : Window
                     State.View=view; Save(); Render();
                 },State.View==i));
             }
+            if(Root.ActualWidth>=1090)Actions.Children.Add(IconButton("\uE765","快速启动 · Ctrl + J",ToggleQuick));
             Actions.Children.Add(IconButton("\uE710","添加本地应用",()=>_ = AddApp()));
             Tools.Children.Add(IconButton("\uE946","切换详情",()=>{details=!details;Render();},details));
         }

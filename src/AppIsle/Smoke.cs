@@ -77,6 +77,17 @@ public sealed partial class MainWindow
             throw new InvalidOperationException("Later cache or new app settings not recognized");
         ScanTest(delta,new Entry("beta","Canvas Beta",null));
         if(found.Values.Any(r=>r.Kind!=ResidueKind.Review))throw new InvalidOperationException("Shared data eligible");
+        var direct=new TraceRoot(TraceArea.Local,"Canvas");
+        var directCache=Directory.CreateDirectory(Path.Combine(folder,direct.Name,"Cache")).FullName;
+        var directChange=new ChangeList([],[],[]){MissingFolders=[direct]};
+        ScanTest(directChange);
+        if(found[directCache].Kind!=ResidueKind.Review)throw new InvalidOperationException("No runtime evidence for late local folder");
+        var observed=new CacheReport("test","Canvas","1","Example",55,DateTimeOffset.Now,0,
+            [new(direct,"Cache",Directory.GetCreationTimeUtc(directCache).Ticks,20,2)],false);
+        RemovalScan.AddTracked(mock,directChange,[],found,null,probe,observed);
+        if(found[directCache].Kind!=ResidueKind.Cache)throw new InvalidOperationException("Missing combined evidence");
+        Directory.Delete(directCache);
+        Directory.Delete(Path.GetDirectoryName(directCache)!);
         probe.Registry["View"]++;
         ScanTest(delta with {Folders=[new(root,1)],MissingFolders=[]});
         if(found.Values.Any(r=>r.Kind!=ResidueKind.Review))throw new InvalidOperationException("Recreated directory or changed registry eligible");
@@ -229,6 +240,22 @@ public sealed partial class MainWindow
                 throw new InvalidOperationException("Unknown product cache must remain view-only");
             var sampleBinary=Path.Combine(sampleFolder,"sample.dll");
             File.WriteAllText(sampleBinary,"test binary");
+            RecycleFiles.TestQueue(sampleBinary);
+            if(!File.Exists(sampleBinary))throw new InvalidOperationException("Queue performed an unapproved operation");
+            var generated=Path.Combine(cacheFolder,"data_0");
+            var index=Path.Combine(cacheFolder,"index");
+            File.WriteAllText(generated,"block");
+            File.WriteAllText(index,"index");
+            var eligible=RemovalScan.InspectCache(new(cacheFolder,ResidueKind.Cache),null);
+            if(eligible.Kind!=ResidueKind.Cache || eligible.Stamp==null || eligible.Bytes!=10)
+                throw new InvalidOperationException("Generated cache not recognized");
+            var note=Path.Combine(cacheFolder,"工作笔记.md");
+            File.WriteAllText(note,"keep");
+            if(RemovalScan.InspectCache(eligible,null) is not {Kind:ResidueKind.Review,Protected:true})
+                throw new InvalidOperationException("Unexpected document was not protected");
+            File.Delete(note);
+            File.Delete(generated);
+            File.Delete(index);
             var fixtureFile=new FileInfo(sampleBinary);
             var markerEntry=new TraceFile(TraceArea.Program,fixtureFile.Name,fixtureFile.Length,fixtureFile.LastWriteTimeUtc.Ticks,
                 InstallChanges.Fingerprint(fixtureFile));
@@ -271,6 +298,14 @@ public sealed partial class MainWindow
             var changePopup=VisualTreeHelper.GetOpenPopupsForXamlRoot(Root.XamlRoot).First(p=>p.Child!=null);
             await Capture("install-changes",changePopup.Child);
             await SubmitDialog(showChanges,"Render.dll");
+            var protection=ReviewPersonalFiles("Canvas",new(@"D:\Applications\Canvas",
+                [new(@"我的项目\工作笔记.md",12466,1,1),new(@"我的项目\界面草图.png",2637010,2,2),
+                 new(@"工作区\偏好设置.json",3540,3,3)],false));
+            await Task.Delay(550);
+            var protectionPopup=VisualTreeHelper.GetOpenPopupsForXamlRoot(Root.XamlRoot).First(p=>p.Child!=null);
+            await Capture("file-protection",protectionPopup.Child);
+            await SubmitDialog(protection);
+            if(await protection!=ContentDialogResult.Primary)throw new InvalidOperationException("Backup is not the primary choice");
             var cacheApp=new Installation("user:Canvas","Canvas","1.0","Example");
             var cacheRoot=new TraceRoot(TraceArea.Roaming,@"Example\Canvas");
             var cacheReport=new CacheReport(cacheApp.Id,cacheApp.Name,"1.0","Example",1,DateTimeOffset.Now,18*1048576,
@@ -285,13 +320,18 @@ public sealed partial class MainWindow
             await SubmitDialog(cacheDialog);
             cacheActive.Clear();
             State.WatchRuntimeCache=false;
-            var cache=new Residue(@"%APPDATA%\Example\Canvas\Cache",ResidueKind.Cache,"运行时记录 · 24.0 MB");
+            var cache=new Residue(@"%APPDATA%\Example\Canvas\Cache",ResidueKind.Cache,"与运行记录一致",Bytes:24*1048576);
+            var installer=new Residue(@"%LOCALAPPDATA%\canvas-updater\installer.exe",ResidueKind.Installer,
+                "安装期间生成 · 与原安装包 SHA-256 一致",Bytes:86*1048576);
+            var protectedCache=new Residue(@"%APPDATA%\Example\Canvas\Code Cache",ResidueKind.Review,
+                "含文档或无法识别的文件，已保护整个目录",Protected:true);
             var registry=new Residue(@"HKCU\Software\Example\Canvas",ResidueKind.Settings,"安装时新增 · 键结构与时间均未改变");
             var binary=new Residue(@"安装目录\bin\Render.dll",ResidueKind.Binary,"安装时新增 · 大小、时间与 SHA-256 一致");
             var dataFolder=new Residue(@"%APPDATA%\Example\Canvas",ResidueKind.Review);
             int passes=0;
             var second=await RemovalPass.Twice(_=>Task.FromResult<List<Residue>>(++passes==1?
-                [registry,binary,dataFolder,new("gone",ResidueKind.Review)]:[cache,registry,binary,dataFolder]),
+                [installer,protectedCache,registry,binary,dataFolder,new("gone",ResidueKind.Review)]:
+                [cache,installer,protectedCache,registry,binary,dataFolder]),
                 _=>{},TimeSpan.FromMilliseconds(20),default);
             if(second.Gone!=1 || second.Added!=1 || second.Changed!=0 ||
                 new RemovalPass([cache],[cache with {CacheCreated=99}]).Changed!=1)
@@ -311,7 +351,7 @@ public sealed partial class MainWindow
             await Task.Delay(500);
             var residuePopup=VisualTreeHelper.GetOpenPopupsForXamlRoot(Root.XamlRoot).First(p=>p.Child!=null);
             var choices=FindChoices(residuePopup.Child).ToArray();
-            if(choices.Length!=3 || choices.Any(c=>c.IsChecked!=false))throw new InvalidOperationException("Unsafe cleanup default");
+            if(choices.Length!=4 || choices.Any(c=>c.IsChecked!=false))throw new InvalidOperationException("Unsafe cleanup default");
             ((IToggleProvider)new CheckBoxAutomationPeer(choices[0]).GetPattern(PatternInterface.Toggle)).Toggle();
             await Capture("residue",residuePopup.Child);
             await SubmitDialog(inspectResidue);

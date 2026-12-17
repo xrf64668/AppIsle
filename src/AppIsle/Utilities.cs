@@ -149,6 +149,9 @@ public sealed partial class MainWindow
         Page.Children.Add(Rule());
         CacheSettings();
         Page.Children.Add(Rule());
+        Info("卸载清理记录","最近 20 次清理摘要仅保存在本机，可前往回收站和注册表备份目录。",
+            ButtonOf("查看记录",()=>_ = ShowCleanupHistory()),"\uE81C");
+        Page.Children.Add(Rule());
         Page.Children.Add(Switch("打开主窗口时检查归屿新版本",State.CheckUpdates,on=>{State.CheckUpdates=on;Save();}));
         Info("归屿 · AppIsle",$"{VersionName}  ·  {(Preview?"预览版":"正式版")}  ·  {RuntimeInformation.ProcessArchitecture}",
             ButtonOf("检查更新",()=>_ = CheckUpdates(true),primary:true));

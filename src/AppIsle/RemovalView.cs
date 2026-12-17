@@ -59,9 +59,12 @@ public sealed partial class MainWindow
     {
         var body=new StackPanel{Spacing=10};
         var chosen=new List<Residue>();
-        body.Children.Add(Text(name,16,true));
-        if(pass!=null)body.Children.Add(new Border{Background=Surface,CornerRadius=new(12),Padding=new(13,11,13,11),
-            Child=Text(pass.Summary,13,true,Blue)});
+        var eligible=items.Where(i=>i.Kind!=ResidueKind.Review).ToList();
+        long bytes=eligible.Sum(i=>i.Bytes);
+        var amount=bytes>0?$" · 约 {Installation.FormatSize(bytes)}":"";
+        body.Children.Add(RemovalCard("\uE72E",name+" · "+eligible.Count+" 项可选"+amount,
+            $"已保护 {items.Count(i=>i.Protected)} 项  ·  仅供核对 {items.Count(i=>i.Kind==ResidueKind.Review && !i.Protected)} 项"+
+            (pass==null?"":Environment.NewLine+pass.Summary)));
         if(changes!=null)body.Children.Add(Text($"已对照安装清单 · {changes.FileCount} 个文件，{changes.KeyCount} 个注册表项"+
             (changes.Partial?"（部分记录）":""),13,false,Blue));
         var dialog=new ContentDialog{Title=pass==null?"卸载后检查":"卸载后复查",XamlRoot=Root.XamlRoot,RequestedTheme=Root.RequestedTheme,
@@ -70,21 +73,30 @@ public sealed partial class MainWindow
         else
         {
             var rows=new StackPanel{Spacing=12};
-            foreach(var item in items.OrderByDescending(i=>pass?.Label(i)!=null))
+            foreach(var item in items.OrderByDescending(i=>i.Protected).ThenBy(i=>i.Kind==ResidueKind.Review)
+                .ThenByDescending(i=>pass?.Label(i)!=null))
             {
                 var row=new StackPanel{Spacing=4};
                 if(pass?.Label(item) is { } badge)row.Children.Add(Text(badge,12,true,Blue));
-                if(item.Kind==ResidueKind.Review)row.Children.Add(Text("仅查看 · 可能包含设置或共享数据",13,true,Muted));
+                var size=item.Bytes>0?"  ·  "+Installation.FormatSize(item.Bytes):"";
+                if(item.Kind==ResidueKind.Review)row.Children.Add(Text(item.Protected?"已保护 · 不参与清理":
+                    (item.Evidence==null?"仅查看 · 可能包含设置或共享数据":"仅供核对")+size,13,true,item.Protected?Blue:Muted));
                 else
                 {
-                    var box=new CheckBox{Content=item.Kind switch
+                    var box=new CheckBox{Content=(item.Kind switch
                     {
-                        ResidueKind.Cache=>"应用缓存 · 移入回收站",
-                        ResidueKind.Binary=>"程序文件 · 移入回收站",
+                        ResidueKind.Cache=>"应用缓存",
+                        ResidueKind.Binary=>"程序文件",
+                        ResidueKind.Installer=>"更新器安装包",
                         _=>"当前用户注册表 · 先备份再删除"
-                    }};
-                    box.Checked+=(_,_)=>{chosen.Add(item);dialog.IsPrimaryButtonEnabled=true;};
-                    box.Unchecked+=(_,_)=>{chosen.Remove(item);dialog.IsPrimaryButtonEnabled=chosen.Count>0;};
+                    })+size};
+                    void UpdateSelection()
+                    {
+                        dialog.IsPrimaryButtonEnabled=chosen.Count>0;
+                        dialog.PrimaryButtonText=chosen.Count==0?"检查所选":$"检查所选 ({chosen.Count})";
+                    }
+                    box.Checked+=(_,_)=>{chosen.Add(item);UpdateSelection();};
+                    box.Unchecked+=(_,_)=>{chosen.Remove(item);UpdateSelection();};
                     row.Children.Add(box);
                 }
                 if(item.Evidence!=null)row.Children.Add(Text(item.Evidence,12,false,Muted));
@@ -94,7 +106,7 @@ public sealed partial class MainWindow
                 rows.Children.Add(row);
             }
             body.Children.Add(new ScrollViewer{Content=rows,MaxHeight=300});
-            body.Children.Add(Text("系统项、共享位置和归属不明的项目只供查看。"+
+            body.Children.Add(Text("文件将移入回收站。受保护或无法确认归属的项目不会清理。"+
                 (items.Count(i=>i.Kind==ResidueKind.Binary)>=32?"每次最多列出 32 个可清理的程序文件。":""),13,false,Muted));
         }
         if(items.All(x=>x.Kind==ResidueKind.Review))dialog.PrimaryButtonText="";
@@ -134,13 +146,16 @@ public sealed partial class MainWindow
                 original=found;
                 if(chosen.Count==0)continue;
                 var summary=new StackPanel{Spacing=12};
-                summary.Children.Add(Text("请关闭相关软件。文件和缓存将请求移入回收站，注册表清理可能重置应用偏好。清理后将自动复查。",14));
+                var total=chosen.Sum(i=>i.Bytes);
+                summary.Children.Add(Text("请关闭相关软件。"+(total>0?$"约 {Installation.FormatSize(total)} 的文件将请求移入回收站。":"")+
+                    (chosen.Any(i=>i.Kind==ResidueKind.Settings)?"注册表清理可能重置应用偏好。":"")+"清理后将自动复查。",14));
                 summary.Children.Add(new ScrollViewer{MaxHeight=190,Content=Text(string.Join("\n\n",chosen.Select(i=>i.Path)),13,false,Muted)});
                 if(chosen.Any(i=>i.Kind==ResidueKind.Settings))
                     summary.Children.Add(Text("仅备份勾选的当前用户项。备份可能包含个人设置，请妥善保管。\n"+
                         Path.Combine(App.DataPath,"RegistryBackups"),13,false,Muted));
                 if(!await Confirm($"清理所选 {chosen.Count} 项？",summary,"确认清理") || !Visible())return;
                 int complete=0;
+                long recycled=0;
                 var failures=new List<string>();
                 var backups=new List<string>();
                 foreach(var item in chosen)
@@ -151,6 +166,7 @@ public sealed partial class MainWindow
                         var manual=State.Shortcuts.ToArray();
                         var backup=await ShellLibrary.OnSta(()=>RemovalScan.Clean(review,ShellLibrary.Read(manual),item,tracked,runtime));
                         if(backup!=null)backups.Add(backup);
+                        recycled+=item.Bytes;
                         complete++;
                     }
                     catch(Exception ex){failures.Add(item.Path+"\n"+ex.Message);}
@@ -161,6 +177,9 @@ public sealed partial class MainWindow
                 latestPass=null;
                 var result=new StackPanel{Spacing=10};
                 result.Children.Add(Text($"已执行 {complete} 项，未完成 {chosen.Count-complete} 项",16,true));
+                State.RememberCleanup(new(review.App.Name,DateTimeOffset.Now,complete,chosen.Count,recycled,backups.Count));
+                if(!Save())result.Children.Add(Text("未能保存清理摘要，请核对下方结果。",13,true));
+                if(recycled>0)result.Children.Add(ButtonOf("在回收站中查看或还原",OpenRecycleBin,flat:true));
                 try
                 {
                     await Task.Delay(2500);

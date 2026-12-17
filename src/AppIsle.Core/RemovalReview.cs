@@ -1,11 +1,18 @@
 namespace AppIsle.Core;
 
+// Only retain names whose open command pointed to the exact registered desktop program.
+public sealed record AppAssociation(string Name,string? ProgramId);
+
+// Receipts describe completed operations, not observed folders or private file names.
+public sealed record CleanupReceipt(string App,DateTimeOffset When,int Completed,int Attempted,long Bytes,int RegistryBackups);
+
 // Only a user-requested uninstall can remove pins. A failed scan by itself is never proof of removal.
 public sealed record RemovalReview(Installation App,string[] Keys,string? Target,bool Unpin,bool Reviewed=false)
 {
     public Guid? InstallId {get;init;}
     public bool StaleChanges {get;init;}
     public long CacheStamp {get;init;}
+    public AppAssociation[] Associations {get;init;}=[];
     public CacheReport? Runtime(Preferences state)=>state.WatchRuntimeCache && CacheStamp>0 ?
         state.CacheHistory.FirstOrDefault(c=>c.Stamp==CacheStamp && c.Matches(App)) : null;
     public InstallRecord? Tracked(IEnumerable<InstallRecord> history)=>

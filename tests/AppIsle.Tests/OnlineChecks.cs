@@ -136,6 +136,20 @@ static class OnlineChecks
             }
             finally {File.Delete(nested);Directory.Delete(bin);}
             File.WriteAllText(exe,"app");
+            var iconOnly=entry with {Install=entry.Install with {Location=null,Icon=exe}};
+            check(OnlineInstall.Inspect(job,[iconOnly]).Status==InstallStatus.Verified,
+                "exact registered EXE in the planned folder can verify a package without InstallLocation");
+            var uninstaller=Path.Combine(target,"uninstall.exe");
+            File.WriteAllText(uninstaller,"uninstaller");
+            try
+            {
+                foreach(string pathOnly in new[]{uninstaller,Path.Combine(target,"missing.exe"),Path.Combine(root,"test.exe")})
+                    check(OnlineInstall.Inspect(job,[entry with {Install=entry.Install with {Location=null,Icon=pathOnly}}])
+                        .Status!=InstallStatus.Verified,"do not infer installation from an uninstaller, absent or foreign icon");
+                check(OnlineInstall.Inspect(job with {ExitCode=null},[iconOnly]).Status==InstallStatus.NeedsReview,
+                    "an icon cannot mask a missing installer result");
+            }
+            finally {File.Delete(uninstaller);}
             var sublimePackage=package with {Hit=new("SublimeHQ.SublimeText.4","Sublime Text 4","4.0.0.421500")};
             var sublime=OnlineInstall.ProductFor(sublimePackage);
             var sublimeTask=job with {PackageId=sublimePackage.Hit.Id,PackageName=sublimePackage.Hit.Name,ProductId=sublime.Folder};

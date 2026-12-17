@@ -1,14 +1,13 @@
 using AppIsle.Core;
 using Microsoft.Win32;
-using Microsoft.VisualBasic.FileIO;
 using System.Diagnostics;
 using Windows.Management.Deployment;
 
 namespace AppIsle;
 
-internal enum ResidueKind { Review, Cache, Settings, Binary }
+internal enum ResidueKind { Review, Cache, Settings, Binary, Installer }
 internal sealed record Residue(string Path,ResidueKind Kind,string? Evidence=null,long Created=0,long CacheCreated=0,
-    long CacheWritten=0);
+    long CacheWritten=0,long Bytes=0,string? Stamp=null,bool Protected=false);
 
 internal static class RemovalScan
 {
@@ -94,7 +93,7 @@ internal static class RemovalScan
                 if(key==null)continue;
                 bool user=hive==RegistryHive.CurrentUser;
                 string display=(user?@"HKCU\Software\":view==RegistryView.Registry64?@"HKLM\Software\":@"HKLM\SOFTWARE\WOW6432Node\")+relative;
-                found.TryAdd(display,new(display,user && known && exclusive?ResidueKind.Settings:ResidueKind.Review));
+                found.TryAdd(display,new(display,ResidueKind.Review,known && user?"应用设置 · 缺少可核对的原始清单":null));
             }
         }
         if(profile!=null)
@@ -114,17 +113,44 @@ internal static class RemovalScan
                 Settings(name,false);
             }
         }
+        if(runtime!=null && (runtime.Stamp!=review.CacheStamp || !runtime.Matches(app)))runtime=null;
         if(record!=null && review.Tracked([record])!=null && record.Changes?.Read() is { } changes)
-            AddTracked(record,changes,entries,found,selected,WindowsInstallProbe.Instance);
-        if(runtime!=null && runtime.Stamp==review.CacheStamp && runtime.Matches(app))
+            AddTracked(record,changes,entries,found,selected,WindowsInstallProbe.Instance,runtime);
+        else record=null;
+        if(selected==null || selected.Kind==ResidueKind.Installer)
+        {
+            foreach(var package in UpdaterResidue.Inspect(Local,app,record,entries))
+            {
+                var kind=package.Verified?ResidueKind.Installer:ResidueKind.Review;
+                found[package.Path]=new(package.Path,kind,package.Verified?"安装期间生成 · 与原安装包 SHA-256 一致":
+                    "可能为更新器安装包 · 缺少独占使用或原包校验证据",package.Created,CacheWritten:package.Modified,
+                    Bytes:package.Bytes,Stamp:package.Digest);
+            }
+        }
+        if(selected==null)AssociationScan.AddOrphans(review,found);
+        if(runtime!=null)
             AddRuntime(app,record,runtime,found,WindowsInstallProbe.Instance);
-        foreach(var item in found.Values.Where(r=>r.Kind==ResidueKind.Cache).ToArray())
+        foreach(var item in found.Values.Where(r=>r.Kind==ResidueKind.Cache && (selected==null || selected.Path==r.Path)).ToArray())
         {
             if(!Direct(item.Path)){found.Remove(item.Path);continue;}
-            found[item.Path]=item with {CacheCreated=Directory.GetCreationTimeUtc(item.Path).Ticks,
-                CacheWritten=Directory.GetLastWriteTimeUtc(item.Path).Ticks};
+            found[item.Path]=InspectCache(item,runtime);
         }
         return found.Values.OrderByDescending(r=>r.Kind).ToList();
+    }
+
+    internal static Residue InspectCache(Residue item,CacheReport? runtime)
+    {
+        var scan=CacheSafety.Inspect(item.Path);
+        var sampled=runtime?.Folders.FirstOrDefault(f=>f.Root.Area is TraceArea.Local or TraceArea.Roaming &&
+            Path.Combine(f.Root.Area==TraceArea.Local?Local:Roaming,f.Root.Name,f.Kind)
+                .Equals(item.Path,StringComparison.OrdinalIgnoreCase));
+        var warning=scan.Warning;
+        if(warning==null && sampled!=null && (runtime!.Partial || sampled.Files!=scan.Files.Count ||
+            sampled.Bytes!=scan.Bytes || sampled.Created!=Directory.GetCreationTimeUtc(item.Path).Ticks))
+            warning="内容与运行记录不一致或采样不完整，已保留";
+        if(warning!=null)return item with {Kind=ResidueKind.Review,Evidence=warning,Protected=true};
+        return item with {CacheCreated=Directory.GetCreationTimeUtc(item.Path).Ticks,
+            CacheWritten=Directory.GetLastWriteTimeUtc(item.Path).Ticks,Bytes=scan.Bytes,Stamp=scan.Stamp};
     }
 
     // Runtime observations can explain an existing decision or add a review-only location.
@@ -155,7 +181,7 @@ internal static class RemovalScan
     }
 
     internal static void AddTracked(InstallRecord record,ChangeList changes,IReadOnlyList<Entry> entries,
-        Dictionary<string,Residue> found,Residue? selected,IInstallProbe probe)
+        Dictionary<string,Residue> found,Residue? selected,IInstallProbe probe,CacheReport? runtime=null)
     {
         var names=InstallChanges.Names(record).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach(var folder in changes.Folders.Concat(changes.MissingFolders.Select(r=>new TraceFolder(r,0))))
@@ -168,7 +194,7 @@ internal static class RemovalScan
                 if(created<=0)continue;
                 var path=Path.Combine(probe.Base(root.Area),root.Name);
                 bool later=folder.Created==0;
-                bool linked=later ? root.Name.Contains('\\') && record.Finished is { } end && created>end.UtcTicks :
+                bool linked=later ? record.Finished is { } end && created>end.UtcTicks :
                     created==folder.Created;
                 found[path]=new(path,ResidueKind.Review,later?"安装结束后出现的目录 · 保留个人数据":"安装时新增的目录 · 保留个人数据");
                 bool eligible=linked && root.Area!=TraceArea.Common && InstallChanges.Exclusive(record,root.Name,entries);
@@ -176,8 +202,12 @@ internal static class RemovalScan
                 {
                     string sub=Path.Combine(path,suffix);
                     if(!Direct(sub))continue;
-                    found[sub]=eligible ? new(sub,ResidueKind.Cache,
-                        later?"安装后生成 · 发布者和产品目录均匹配":"位于安装时新增的应用目录",created) :
+                    // A single-segment directory created after installation requires
+                    // a matching runtime observation as well as recorded prior absence.
+                    bool observed=runtime is {Partial:false} && runtime.Folders.Any(f=>f.Root==root && f.Kind==suffix &&
+                        f.Created==Directory.GetCreationTimeUtc(sub).Ticks);
+                    found[sub]=eligible && (!later || root.Name.Contains('\\') || observed) ? new(sub,ResidueKind.Cache,
+                        later?"安装后生成 · 产品目录与清单匹配":"位于安装时新增的应用目录",created) :
                         new(sub,ResidueKind.Review);
                 }
             }
@@ -211,7 +241,7 @@ internal static class RemovalScan
             if(file.Digest==null || file.Area!=TraceArea.Program)continue;
             var path=Path.Combine(target,file.Relative);
             if(selected!=null && selected.Path!=path || !InstallChanges.Unchanged(target,file))continue;
-            found[path]=new(path,ResidueKind.Binary,"安装时新增 · 大小、时间与 SHA-256 一致");
+            found[path]=new(path,ResidueKind.Binary,"安装时新增 · 大小、时间与 SHA-256 一致",Bytes:file.Size,Stamp:file.Digest);
             if(++shown>=32)break;
         }
     }
@@ -222,32 +252,24 @@ internal static class RemovalScan
         bool Allowed()=>Find(review,fresh,record,item,runtime).Contains(item);
         if(App.Smoke || App.TestUI || item.Kind==ResidueKind.Review || !Allowed())
             throw new InvalidOperationException("项目已变化或不允许清理。");
-        if(item.Kind==ResidueKind.Binary)
+        if(item.Kind is ResidueKind.Binary or ResidueKind.Installer)
         {
-            FileSystem.DeleteFile(item.Path,UIOption.AllDialogs,RecycleOption.SendToRecycleBin,UICancelOption.ThrowException);
+            RecycleFiles.Send([item.Path]);
             return null;
         }
         if(item.Kind==ResidueKind.Cache)
         {
-            // Refuse the entire subtree if any entry is inaccessible or redirected.
-            var pending=new Stack<string>();
-            pending.Push(item.Path);
-            while(pending.TryPop(out var path))
-            {
-                if(!Direct(path))throw new IOException("缓存包含链接或不可用目录。");
-                foreach(var child in new DirectoryInfo(path).EnumerateFileSystemInfos())
-                {
-                    if(child.Attributes.HasFlag(FileAttributes.ReparsePoint))throw new IOException("缓存包含链接。");
-                    if(child is DirectoryInfo)pending.Push(child.FullName);
-                }
-            }
-            if(!Direct(item.Path) || !Allowed())throw new IOException("项目已改变。");
-            FileSystem.DeleteDirectory(item.Path,UIOption.AllDialogs,RecycleOption.SendToRecycleBin,UICancelOption.ThrowException);
+            var scan=CacheSafety.Inspect(item.Path);
+            if(!scan.Safe || scan.Stamp!=item.Stamp)throw new IOException("缓存内容已改变，请重新检查。");
+            // A document arriving after approval must never be swept up by a recursive delete.
+            RecycleFiles.Send(scan.Files);
+            foreach(var empty in scan.Folders.AsEnumerable().Reverse())
+                if(Direct(empty))Directory.Delete(empty,recursive:false);
             return null;
         }
         const string prefix=@"HKCU\Software\";
         if(item.Kind!=ResidueKind.Settings || !item.Path.StartsWith(prefix,StringComparison.Ordinal) ||
-            record==null && ResidueProfile.For(review.App)?.Settings.Contains(item.Path[prefix.Length..])!=true)
+            record==null)
             throw new InvalidOperationException("不属于已确认的专属设置。");
         string folder=Directory.CreateDirectory(Path.Combine(App.DataPath,"RegistryBackups")).FullName;
         if(!Direct(folder))throw new IOException("无法确认备份目录。");

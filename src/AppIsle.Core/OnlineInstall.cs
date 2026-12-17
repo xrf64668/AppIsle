@@ -82,8 +82,13 @@ public static class OnlineInstall
         if(task.Status is not (InstallStatus.Verifying or InstallStatus.NeedsReview) || task.PackageName==null)return task;
         var record=Registration(task,entries);
         string? location=record?.Location;
-        if(location==null && MainProgram(task) is { } exe && record?.Icon is { } icon &&
-            Path.GetFileName(icon).Equals(exe,StringComparison.OrdinalIgnoreCase))location=Path.GetDirectoryName(icon);
+        // Some installers only write DisplayIcon. Never infer a parent from an arbitrary
+        // nested icon, an uninstaller, or a different copy of the same program.
+        if(location==null && record?.Icon is { } icon && task.PlannedPath is { } plan &&
+            string.Equals(Path.GetDirectoryName(icon),Path.TrimEndingDirectorySeparator(plan),StringComparison.OrdinalIgnoreCase) &&
+            (MainProgram(task) is { } exe ? Path.GetFileName(icon).Equals(exe,StringComparison.OrdinalIgnoreCase) :
+                !string.IsNullOrWhiteSpace(record.Version) && !string.IsNullOrWhiteSpace(record.Publisher)) &&
+            HasRegisteredExecutable(plan,icon))location=plan;
         var next=task with {ActualPath=location,Version=record?.Version,Registered=record?.Installed,
             Publisher=record?.Publisher??task.Publisher,RegistrationId=record?.Id,RegisteredName=record?.Name};
         if(task.ExitCode is 1602 or 1223)return SmartInstall.End(next,InstallStatus.Cancelled,"已取消安装。");
@@ -101,11 +106,13 @@ public static class OnlineInstall
     static bool HasRegisteredExecutable(string path,string? icon)
     {
         if(icon==null || !Path.IsPathFullyQualified(icon) || !icon.EndsWith(".exe",StringComparison.OrdinalIgnoreCase) ||
-            Path.GetFileName(icon).StartsWith("unins",StringComparison.OrdinalIgnoreCase))return false;
+            Path.GetFileName(icon).StartsWith("unins",StringComparison.OrdinalIgnoreCase) ||
+            !InstallChanges.Segment(Path.GetFileName(icon)))return false;
         try
         {
             string file=Path.GetFullPath(icon);
-            return file.StartsWith(Path.TrimEndingDirectorySeparator(path)+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)
+            return file.Equals(icon,StringComparison.OrdinalIgnoreCase) &&
+                file.StartsWith(Path.TrimEndingDirectorySeparator(path)+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)
                 && SmartInstall.HasProgram(Path.GetDirectoryName(file)!,Path.GetFileName(file));
         }
         catch(Exception ex) when(ex is ArgumentException or IOException or NotSupportedException){return false;}

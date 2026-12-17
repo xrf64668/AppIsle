@@ -90,6 +90,8 @@ public sealed class Preferences
     public Dictionary<string, string> Assignments { get; set; } = [];
     public Dictionary<string,AppOrigin> OriginOverrides { get; set; } = [];
     public RemovalReview? Removal { get; set; }
+    public List<CleanupReceipt> CleanupHistory { get; set; }=[];
+    public void RememberCleanup(CleanupReceipt receipt)=>CleanupHistory=CleanupHistory.Prepend(receipt).Take(20).ToList();
     public AppOrigin Origin(Entry app)=>OriginOverrides.TryGetValue(app.Key,out var kind) ? kind : AppOrigins.Detect(app);
     public Dictionary<string, int> Launches { get; set; } = [];
     public Dictionary<string, DateTimeOffset> LastLaunch { get; set; } = [];

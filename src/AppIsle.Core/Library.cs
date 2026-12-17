@@ -105,6 +105,8 @@ public sealed class Preferences
     public string Theme { get; set; } = "浅色";
     public bool CheckUpdates { get; set; } = true;
     public bool QuickHotKey { get; set; }
+    public bool KeepInTray { get; set; }
+    public Dictionary<string,string> SkippedUpdates { get; set; } = [];
 
     public string Group(Entry app)
     {

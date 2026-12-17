@@ -73,6 +73,13 @@ public sealed partial class MainWindow
     {
         if(taskBanner!=null)Bar.Children.Remove(taskBanner);
         taskBanner=null;
+        if(upgradeQueue!=null && CurrentPage!=UpdatesPage)
+        {
+            taskBanner=Pair(TrimLine(Text(queueLabel,14,true,Blue)),
+                ButtonOf("查看进度",()=>Navigate(UpdatesPage),flat:true));
+            Bar.Children.Insert(0,taskBanner);
+            return;
+        }
         if(runningJob is not {InProgress:true} job ||
             CurrentPage=="安装管理" && installTab==2 && selectedRecord==job.Id)return;
         taskBanner=Pair(TrimLine(Text(job.Name+"  ·  "+StatusName(job.Status),14,true,Blue)),

@@ -13,6 +13,20 @@ namespace AppIsle;
 
 public sealed partial class MainWindow
 {
+    async Task<UpgradeResult> SimulateUpgrade(SoftwareUpdate item,CancellationToken token)
+    {
+        if(!App.Smoke || !SetupBusy)throw new InvalidOperationException("Expected an isolated queue");
+        await Task.Delay(50,token);
+        if(item.Id=="7zip.7zip")
+        {
+            Navigate("我的应用");
+            if(taskBanner==null)throw new InvalidOperationException("Missing update progress");
+            upgradeQueue!.Cancel();
+            return new(false,"测试未核对");
+        }
+        return new(true,"测试已核对");
+    }
+
     // Exercise WinUI's actual form validation and commit handlers inside the isolated test window.
     async Task SubmitDialog(Task operation,params string[] fields)
     {
@@ -336,11 +350,21 @@ public sealed partial class MainWindow
             try
             {
                 File.WriteAllBytes(untrusted,"MZ test Inno Setup Setup Data (test)"u8.ToArray());
-                var inspecting=InspectInstaller(untrusted);
+                using var listenStop=new CancellationTokenSource();
+                var pipeName="AppIsle.Smoke."+Guid.NewGuid();
+                var arrived=new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var listening=InstallerActivation.Listen(pipeName,arrived.TrySetResult,listenStop.Token);
+                if(!await InstallerActivation.Send(pipeName,untrusted) || await arrived.Task!=untrusted)
+                    throw new InvalidOperationException("Installer activation failed");
+                listenStop.Cancel();
+                await listening.WaitAsync(TimeSpan.FromSeconds(4));
+                OpenDesktop(await arrived.Task);
+                if(CurrentPage!="安装管理" || installTab!=0)throw new InvalidOperationException("Shell route failed");
                 await Task.Delay(450);
                 var inspectionPopup=VisualTreeHelper.GetOpenPopupsForXamlRoot(Root.XamlRoot).First(p=>p.Child!=null);
                 await Capture("identify-local",inspectionPopup.Child);
-                await SubmitDialog(inspecting,"Example");
+                await SubmitDialog(Task.CompletedTask,"Example");
+                await Task.Delay(500);
                 if(CurrentPage!="找软件" || Query!="Example" || pickedInstaller!=null || SetupBusy || onlineQuery!=null)
                     throw new InvalidOperationException("Unknown local file should only prefill local search");
                 ShowDownloads();
@@ -399,11 +423,58 @@ public sealed partial class MainWindow
             File.Delete(samplePath);
             Navigate("环境变量"); await Task.Delay(150);
             Navigate("目录整理"); await Task.Delay(150);
+            if(tray?.Visible==true)
+            {
+                State.KeepInTray=true;
+                if(!HideToTray() || AppWindow.IsVisible)throw new InvalidOperationException("Hide to tray failed");
+                TrayCommand(TrayAction.Updates);
+                await Task.Delay(250);
+                if(!AppWindow.IsVisible || CurrentPage!=UpdatesPage)throw new InvalidOperationException("Tray restore failed");
+                State.KeepInTray=false;
+                tray.Dispose();
+                if(tray.Visible)throw new InvalidOperationException("Tray cleanup failed");
+            }
+            State.Theme="浅色";SetTheme();
+            Navigate(UpdatesPage);
+            Notice.IsOpen=false;
+            await Capture("updates-empty");
+            var demoUpdate=new SoftwareUpdate("Visual Studio Code","Microsoft.VisualStudioCode","1.94.1","1.95.0");
+            updateList=new([demoUpdate,new("7-Zip","7zip.7zip","24.08","24.09"),
+                new("Git","Git.Git","2.47.0","2.48.0"),new("VLC media player","VideoLAN.VLC","3.0.20","3.0.21")],0);
+            checkedAt=DateTime.Now;
+            chosenUpdates.Add(demoUpdate.Id);
+            chosenUpdates.Add("Git.Git");
+            Render();
+            await Capture("updates");
+            SkipUpdate(demoUpdate);
+            if(AvailableCount!=3 || !demoUpdate.Skipped(store.Load()) || chosenUpdates.Contains(demoUpdate.Id))
+                throw new InvalidOperationException("Skip version failed");
+            showSkipped=true;RenderContent(false);
+            SkipUpdate(demoUpdate);
+            if(AvailableCount!=4 || demoUpdate.Skipped(store.Load()))throw new InvalidOperationException("Restore version failed");
+            showSkipped=false;
+            Search.Text="7zip";
+            await Task.Delay(150);
+            if(updateFocus!="7zip.7zip")throw new InvalidOperationException("Update filter failed");
+            Search.Text="";
+            State.Theme="深色";SetTheme();
+            await Capture("updates-dark");
+            Search.Text="";
+            await SubmitDialog(StartUpgrades(updateList.Items.ToList()));
+            if(SetupBusy || taskBanner!=null || upgradeResults.Count!=2 || !upgradeResults[demoUpdate.Id].Verified ||
+                upgradeResults["7zip.7zip"].Verified || !chosenUpdates.Contains("Git.Git"))
+                throw new InvalidOperationException("Queue completion, failure or stop failed");
+            upgradeResults.Clear();
+            Notice.IsOpen=false;
+            updateList=null;
+            State.Theme="浅色";SetTheme();
+            Navigate("设置");
+            await Capture("integration");
             Navigate("设置"); State.Theme="深色"; SetTheme();
             await Capture("settings");
             File.WriteAllText(Path.Combine(App.DataPath,"smoke.txt"),$"Apps={model.Apps.Count}; Icons={icons.Count}; Installed={model.Apps.Count(a=>a.Install!=null)}; Packaged={model.Apps.Count(a=>a.Install?.PackageFamily!=null)}; Records={model.Apps.Count(a=>a.InstallOnly)}; OK");
         }
         catch(Exception ex){App.Log(ex);Environment.ExitCode=2;}
-        finally{setupCancellation=null;Close();}
+        finally{setupCancellation=null;tray?.Dispose();Close();}
     }
 }

@@ -4,7 +4,6 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
-using VisualTreeHelper=Microsoft.UI.Xaml.Media.VisualTreeHelper;
 using Windows.System;
 using static Microsoft.UI.Xaml.HorizontalAlignment;
 
@@ -60,7 +59,8 @@ public sealed partial class MainWindow
     void ToggleQuick()
     {
         if(quickVisible){HideQuick();return;}
-        if(!ready || VisualTreeHelper.GetOpenPopupsForXamlRoot(Root.XamlRoot).Any(p=>p.Child is ContentDialog))
+        if(!ready){_=ColdQuick();return;}
+        if(HasDialog)
         {
             Notify("请先关闭当前菜单或对话框。");
             return;

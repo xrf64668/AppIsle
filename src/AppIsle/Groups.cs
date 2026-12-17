@@ -15,7 +15,7 @@ public sealed partial class MainWindow
         AutomationProperties.SetName(input, kind + "名称");
         var reserved = State.Groups.Concat(State.Spaces.Select(w => w.Name))
             .Where(name => name != original)
-            .Concat(Destinations.Select(d => d.Name)).Concat(["未分组", "设置"])
+            .Concat(Destinations.Select(d => d.Name)).Concat(["未分组", "设置", "软件更新"])
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var dialog = new ContentDialog
         {

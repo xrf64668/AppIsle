@@ -127,6 +127,8 @@ public sealed partial class MainWindow
         {State.Theme=value;Save();SetTheme();Render();},"外观");
         theme.Width=160;
         Info("外观","切换整个窗口的配色",theme,"\uE790");
+        DesktopSettings();
+        Page.Children.Add(Rule());
         QuickSettings();
         Page.Children.Add(Rule());
         Page.Children.Add(Switch("记录从归屿启动的次数和时间",State.RecordLaunches,enabled=>
@@ -136,7 +138,7 @@ public sealed partial class MainWindow
         }));
         Page.Children.Add(Text("关闭后清空启动次数和时间，手动分组与磁贴保持不变。",13,false,Muted));
         Page.Children.Add(Rule());
-        Page.Children.Add(Switch("启动时检查新版本",State.CheckUpdates,on=>{State.CheckUpdates=on;Save();}));
+        Page.Children.Add(Switch("打开主窗口时检查归屿新版本",State.CheckUpdates,on=>{State.CheckUpdates=on;Save();}));
         Info("归屿 · AppIsle",$"{VersionName}  ·  {(Preview?"预览版":"正式版")}  ·  {RuntimeInformation.ProcessArchitecture}",
             ButtonOf("检查更新",()=>_ = CheckUpdates(true),primary:true));
         Info("GitHub Releases","版本记录和安装包",ButtonOf("查看发布",()=>ShellLibrary.OpenSite(new Uri(Repo+"/releases"))));
@@ -162,6 +164,7 @@ public sealed partial class MainWindow
             if(manual)Notify("正在检查 GitHub Releases…");
             var update=await manager.CheckForUpdatesAsync();
             if(update==null){if(manual)Notify("当前已是最新版本。");return;}
+            if(!AppWindow.IsVisible || desktopClosed)return;
             if(!await Confirm("发现新版本 "+update.TargetFullRelease.Version,
                 "从 GitHub Releases 下载更新，完成后将重新启动归屿。","下载并重启")) return;
             Notify("正在下载，完成后会重启归屿。");

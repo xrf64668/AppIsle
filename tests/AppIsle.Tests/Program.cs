@@ -1,6 +1,14 @@
 using AppIsle.Core;
 using System.Text.Json;
 
+if(args is ["--check-updates"])
+{
+    var list=OnlineCatalog.AvailableUpdates(default).GetAwaiter().GetResult();
+    foreach(var item in list.Items)OnlineCatalog.RecheckUpgrade(item,default).GetAwaiter().GetResult();
+    Console.WriteLine($"Read-only WinGet check · {list.Items.Count} rechecked, {list.Excluded} excluded");
+    return;
+}
+
 if(args is ["--check-online"])
 {
     async Task VerifyOnline()
@@ -112,6 +120,46 @@ var entries = new[]
     new Entry("music","Spotify",null), new Entry("unknown","Local",null), new Entry("chat","微信",null)
 };
 var state=new Preferences();
+Check(!state.KeepInTray && state.SkippedUpdates.Count==0,"desktop integration off by default");
+var sampleFile=Path.Combine(Path.GetTempPath(),"安装 程序 (x64) & test.MSI");
+if(OperatingSystem.IsWindows())
+{
+    Check(DesktopLaunch.FileArgument(["--inspect",sampleFile])==sampleFile,"one local installer with spaces");
+    foreach(var path in new[]{@"\\server\file.exe","relative.zip",sampleFile+".lnk",sampleFile+":alt.exe",
+        sampleFile+"\" --run x.exe",sampleFile+@"\..\file.exe"})
+        Check(DesktopLaunch.FileArgument(["--inspect",path])==null,"reject unsupported shell argument");
+    Check(DesktopLaunch.FileArgument(["--inspect",sampleFile,"--background"])==null,"reject extra shell flags");
+}
+Check(DesktopLaunch.MenuCommand("a b.exe")=="\"a b.exe\" --inspect \"%1\"" &&
+    DesktopLaunch.LoginCommand("a b.exe")=="\"a b.exe\" --background","quoted shell commands");
+const string updatesHeader="Name                 Id              Version   Available\n------------------------------------------------------\n";
+var update=OnlineCatalog.ReadUpdates(updatesHeader+"编辑器 示例  Demo.Editor.4   2.0.0   2.1.0\n1 upgrade available.\n");
+var editor=update.Items.Single();
+Check(editor==new SoftwareUpdate("编辑器 示例","Demo.Editor.4","2.0.0","2.1.0") && update.Excluded==0,"localizable upgrade row");
+Check(OnlineCatalog.ReadUpdates("No installed package found matching input criteria.").Items.Count==0,"empty update results");
+Check(OnlineCatalog.ReadUpdates(updatesHeader+"Sample Sample.ID 1 2 winget\n1 upgrades available.\nPinned Demo.Pin 1 2").Items.Single().Id=="Sample.ID","ignore pinned section");
+var excludedUpdates=OnlineCatalog.ReadUpdates(updatesHeader+"""
+Duplicate A.B 1 2
+Duplicate a.b 2 3
+Missing Unknown.Id Unknown 3
+Unsafe Bad.Id 1 --force
+Same App.One 3 3
+Trimmed… Some.Id 1 2
+Invalid InvalidID 1 2
+""");
+Check(excludedUpdates.Items.Count==0 && excludedUpdates.Excluded==7,"exclude ambiguous and unsupported updates");
+try{OnlineCatalog.ReadUpdates("Source failed");Check(false,"unknown table");}catch(InvalidDataException){Check(true,"fail closed on unexpected output");}
+Check(OnlineCatalog.UpgradeArguments(editor,update).SequenceEqual(new[]{"upgrade","--id","Demo.Editor.4","--exact",
+    "--source","winget","--version","2.1.0","--silent","--skip-dependencies"}),"upgrade only confirmed package and version");
+foreach(var other in new[]{editor with{Installed="1"},editor with{Available="3"},editor with{Id="Other.Id"}})
+{
+    try{OnlineCatalog.UpgradeArguments(other,update);Check(false,"stale confirmation");}
+    catch(InvalidOperationException){Check(true,"reject changed update");}
+}
+Check(OnlineCatalog.VerifyVersion(editor,"Name  Id  Version\n-------\nEditor Demo.Editor.4 2.1.0") &&
+    !OnlineCatalog.VerifyVersion(editor,updatesHeader+"Editor Demo.Editor.4 2.0.0 2.1.0"),"verify installed column, not just available");
+state.SkippedUpdates[editor.Id]=editor.Available;
+Check(editor.Skipped(state) && !(editor with{Available="2.2.0"}).Skipped(state),"ignore a single target version");
 var quick=new Preferences();
 quick.Record(entries[4]);
 Check(!quick.QuickHotKey && QuickSearch.Find(entries,quick,"")[0]==entries[4],"global hot key off by default, recent launch first");

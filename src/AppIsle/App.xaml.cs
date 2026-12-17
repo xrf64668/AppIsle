@@ -1,7 +1,7 @@
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Velopack;
-using Microsoft.UI.Windowing;
+using AppIsle.Core;
 using System.Security.Principal;
 
 namespace AppIsle;
@@ -13,14 +13,18 @@ internal static class Program
     {
         try
         {
-            VelopackApp.Build().Run();
+            VelopackApp.Build().OnBeforeUninstallFastCallback(_=>DesktopIntegration.Uninstall()).Run();
             // Keep Velopack's maintenance callbacks ahead of single-instance activation.
             using var identity = WindowsIdentity.GetCurrent();
+            var channel=$"AppIsle.Inspect.{identity.User!.Value}.{System.Diagnostics.Process.GetCurrentProcess().SessionId}";
+            var file=DesktopLaunch.FileArgument(args);
+            var background=args is ["--background"];
             using var activation = new EventWaitHandle(false, EventResetMode.AutoReset,
                 App.Smoke ? null : $@"Local\AppIsle.Activate.{identity.User!.Value}.{(App.TestUI ? "test" : "main")}", out bool primary);
             if (!primary)
             {
-                activation.Set();
+                if(background)return 0;
+                if(file==null || !InstallerActivation.Send(channel,file).GetAwaiter().GetResult())activation.Set();
                 return 0;
             }
             WinRT.ComWrappersSupport.InitializeComWrappers();
@@ -28,7 +32,7 @@ internal static class Program
             {
                 SynchronizationContext.SetSynchronizationContext(
                     new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread()));
-                new App(activation);
+                new App(activation,channel,file,background);
             });
             return Environment.ExitCode;
         }
@@ -51,11 +55,18 @@ public partial class App : Application
     private MainWindow? window;
 
     private readonly EventWaitHandle activation;
+    private readonly string channel;
+    private readonly string? file;
+    private readonly bool background;
+    private readonly CancellationTokenSource stop=new();
     private RegisteredWaitHandle? registration;
 
-    internal App(EventWaitHandle activation)
+    internal App(EventWaitHandle activation,string channel,string? file,bool background)
     {
         this.activation = activation;
+        this.channel=channel;
+        this.file=file;
+        this.background=background;
         InitializeComponent();
         UnhandledException += (_, e) => Log(e.Exception);
     }
@@ -75,20 +86,16 @@ public partial class App : Application
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
         window = new MainWindow();
-        window.Activate();
+        window.StartDesktop(background,file);
         if (Smoke) return;
         var queue = window.DispatcherQueue;
-        registration = ThreadPool.RegisterWaitForSingleObject(activation, (_, _) => queue.TryEnqueue(() =>
-        {
-            if (window == null) return;
-            if (window.AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter)
-                presenter.Restore();
-            window.Activate();
-            window.AppWindow.Show(true);
-        }), null, Timeout.Infinite, false);
+        if(!TestUI)_=InstallerActivation.Listen(channel,path=>queue.TryEnqueue(()=>window?.OpenDesktop(path)),stop.Token);
+        registration = ThreadPool.RegisterWaitForSingleObject(activation,
+            (_, _) => queue.TryEnqueue(()=>window?.OpenDesktop()), null, Timeout.Infinite, false);
         window.Closed += (_, _) =>
         {
             registration.Unregister(null);
+            stop.Cancel();
             window = null;
         };
     }

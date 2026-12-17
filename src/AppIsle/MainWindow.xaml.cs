@@ -43,7 +43,7 @@ public sealed partial class MainWindow : Window
     bool Dark => Root.ActualTheme == ElementTheme.Dark;
     static readonly (string Name, string Icon)[] Destinations =
         [("我的应用", "\uECA5"), ("找软件", "\uE721"), ("安装管理", "\uE896"),
-         ("目录整理", "\uE8B7"), ("环境变量", "\uE943")];
+         (UpdatesPage, "\uE895"), ("目录整理", "\uE8B7"), ("环境变量", "\uE943")];
     static readonly string[] Tints = ["FFB53A","9063E9","EC6791","53BD72","5298EE","3AB8BD"];
 
     public MainWindow()
@@ -71,11 +71,14 @@ public sealed partial class MainWindow : Window
             if (ready) return;
             ready = true;
             Render();
+            bool explicitOpen=pendingInstaller!=null || openingUpdates;
+            ProcessDesktopRequest();
             await Scan();
-            if(!readOnly && State.QuickHotKey)ApplyHotKey(true);
+            if(desktopClosed)return;
+            if(State.KeepInTray && tray?.Visible!=true && !App.TestUI)Notify("托盘暂时不可用，关闭窗口将退出。",true);
             if (readOnly) Notify("无法读取本地设置。本次使用临时布局，不会覆盖原数据。", true);
             if (App.Smoke) await SmokeTest();
-            else if (!App.TestUI && State.CheckUpdates) await CheckUpdates(false);
+            else if (!App.TestUI && !explicitOpen && State.CheckUpdates && AppWindow.IsVisible) await CheckUpdates(false);
         };
         Root.SizeChanged += async (_,_) =>
         {
@@ -112,7 +115,7 @@ public sealed partial class MainWindow : Window
             Search.Focus(FocusState.Programmatic);
             Search.SelectAll();
         });
-        BindKey(VirtualKey.F5, VirtualKeyModifiers.None, () => _ = Scan());
+        BindKey(VirtualKey.F5, VirtualKeyModifiers.None, () => _ = CurrentPage==UpdatesPage ? RefreshUpdates() : Scan());
         BindKey(VirtualKey.Escape, VirtualKeyModifiers.None, () =>
         {
             if (tileDrag?.Cancel() == true || CancelMarquee()) return;
@@ -127,6 +130,8 @@ public sealed partial class MainWindow : Window
         Closed += (_, _) => {tileDrag?.Detach();lookup?.Cancel();};
         AppWindow.Closing += (_,args)=>
         {
+            if(HideToTray()){args.Cancel=true;return;}
+            if(upgradeQueue!=null){args.Cancel=true;Navigate(UpdatesPage);Notify("请在安装器结束后退出。");return;}
             if(transfer!=null){args.Cancel=true;transfer.Cancel();Notify("正在取消任务，请稍后关闭。");return;}
             if(!SetupBusy)return;
             args.Cancel=true;
@@ -392,21 +397,24 @@ public sealed partial class MainWindow : Window
                 new() { Color = Ink(Dark ? "203148" : "DEEAFB").Color, Offset = 1 }
             }
         };
-        Heading.Text = CurrentPage;
+        Heading.Text = CurrentPage==UpdatesPage?"软件更新":CurrentPage;
         Nav.Children.Clear(); BottomNav.Children.Clear();
         void Item(string name,string glyph,string? color=null)
         {
             bool selected = CurrentPage == name;
+            var caption=name==UpdatesPage?"软件更新":name;
             var icon = Glyph(glyph,18,selected ? White : color == null ? null : Ink(color));
             var content = Row(icon);
             if (!narrow)
             {
-                var label = Text(name,15,selected,selected ? White : null);
+                var label = Text(caption,15,selected,selected ? White : null);
                 label.MaxWidth = SidebarColumn.Width.Value - 90;
                 label.MaxLines = 1; label.TextTrimming = TextTrimming.CharacterEllipsis;
                 content.Children.Add(label);
+                if(name==UpdatesPage && AvailableCount>0)
+                    content.Children.Add(Text(AvailableCount.ToString(),12,true,selected?White:Blue));
             }
-            var b = ButtonOf(content,()=>Navigate(name),name,selected,!selected);
+            var b = ButtonOf(content,()=>Navigate(name),caption,selected,!selected);
             b.Padding = new(narrow? 3 : 11,8,narrow?3:8,8); b.Height = 42;
             b.HorizontalContentAlignment = narrow ? Center : Left; b.HorizontalAlignment = HorizontalAlignment.Stretch;
             if (color != null) b.ContextFlyout = GroupMenu(name);
@@ -462,7 +470,7 @@ public sealed partial class MainWindow : Window
             Actions.Children.Add(IconButton("\uE710","添加本地应用",()=>_ = AddApp()));
             Tools.Children.Add(IconButton("\uE946","切换详情",()=>{details=!details;Render();},details));
         }
-        bool inspector = IsLibrary && details || CurrentPage is "找软件" or "安装管理";
+        bool inspector = IsLibrary && details || CurrentPage is "找软件" or "安装管理" or UpdatesPage;
         DetailColumn.Width = new(inspector ? Math.Clamp(Root.ActualWidth * .252,232,340) : 0);
         Inspector.Visibility = inspector ? Visibility.Visible : Visibility.Collapsed;
         RenderContent(false);
@@ -487,6 +495,7 @@ public sealed partial class MainWindow : Window
         {
             case "找软件": RenderCatalog(); break;
             case "安装管理": RenderInstall(); break;
+            case UpdatesPage: RenderUpdates(); break;
             case "目录整理": RenderDirectories(); break;
             case "环境变量": RenderEnvironment(); break;
             case "设置": RenderSettings(); break;

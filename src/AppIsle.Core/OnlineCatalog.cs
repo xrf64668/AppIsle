@@ -210,12 +210,13 @@ public static partial class OnlineCatalog
         return args;
     }
 
-    public static async Task<int> Install(PackageDetails package,string target,bool allowDefaultLocation)
+    public static async Task<int> Install(PackageDetails package,string target,bool allowDefaultLocation,Action? beforeLaunch=null)
     {
         if(!package.CanInstall)throw new InvalidOperationException("此安装器未适配目录参数。");
         if(package.NeedsConsent && !allowDefaultLocation)
             throw new InvalidOperationException("未同意安装器可能更改目标位置，已取消安装。");
         var args=await Pinned(package,CancellationToken.None).ConfigureAwait(false);
+        beforeLaunch?.Invoke();
         InstallTicket.CheckFolder(target);
         var result=await Command(["install",..args,"--location",target,
             "--silent","--no-upgrade"],CancellationToken.None,installing:true).ConfigureAwait(false);

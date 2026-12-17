@@ -85,7 +85,7 @@ public static class OnlineInstall
         if(location==null && MainProgram(task) is { } exe && record?.Icon is { } icon &&
             Path.GetFileName(icon).Equals(exe,StringComparison.OrdinalIgnoreCase))location=Path.GetDirectoryName(icon);
         var next=task with {ActualPath=location,Version=record?.Version,Registered=record?.Installed,
-            Publisher=record?.Publisher??task.Publisher};
+            Publisher=record?.Publisher??task.Publisher,RegistrationId=record?.Id,RegisteredName=record?.Name};
         if(task.ExitCode is 1602 or 1223)return SmartInstall.End(next,InstallStatus.Cancelled,"已取消安装。");
         if(task.ExitCode is not (0 or null))return SmartInstall.End(next,InstallStatus.Failed,
             $"WinGet 未完成安装（0x{task.ExitCode:X8}），请检查是否已安装、需要许可或缺少依赖。");

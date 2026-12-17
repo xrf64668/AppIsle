@@ -179,16 +179,25 @@ static class SmartChecks
             File.Delete(exe);
             stages.Clear();
             using var successful=new SimulatedInstall(exe,Installed(target));
-            var result=await InstallEngine.Run(ticket,state,pending,successful,Commit,default);
+            var probe=new TestProbe(temp);
+            var result=await InstallEngine.Run(ticket,state,pending,successful,Commit,default,probe);
             Commit(result);
             check(stages.SequenceEqual([InstallStatus.Downloading,InstallStatus.Installing,InstallStatus.Verifying,InstallStatus.Verified]),
                 "full stage order");
             var saved=new LibraryStore(db).Load().InstallHistory.Single();
+            check(saved.Changes?.Read()?.Files.Single().Digest is {Length:64} && saved.RegistrationId=="py" && probe.Calls>0,
+                "built-in installation records a verified file and identity in SQLite");
             check(InstallMonitor.Timings(saved).Count()==3 && InstallMonitor.Timings(saved with {VerifyingAt=null}).Count()==0,
                 "phase durations from persisted timestamps only");
             check(saved.Id==pending.Id && saved.PackageHash==ticket.Payload.Sha256 && saved.ExitCode==0 &&
                 saved.ActualPath==target && saved.PathMatches==true && saved.Version=="3.14.11" && saved.Finished!=null,
                 "persisted automatic evidence");
+            File.Delete(exe);
+            state.RecordInstallChanges=false;
+            probe.Calls=0;
+            var skipped=await InstallEngine.Run(ticket,state,null,successful,Commit,default,probe);
+            check(skipped.Status==InstallStatus.Verified && skipped.Changes==null && probe.Calls==0,
+                "disabled tracing skips probes without affecting installation");
         }
         finally
         {

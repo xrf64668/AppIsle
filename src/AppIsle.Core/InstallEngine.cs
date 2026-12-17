@@ -14,7 +14,7 @@ public static class InstallEngine
 {
     // Commit the locked path and each irreversible transition before starting external work.
     public static async Task<InstallRecord> Run(InstallTicket ticket,Preferences state,InstallRecord? pending,
-        IInstallRuntime runtime,Func<InstallRecord,bool> commit,CancellationToken token)
+        IInstallRuntime runtime,Func<InstallRecord,bool> commit,CancellationToken token,IInstallProbe? probe=null)
     {
         var job=ticket.Begin(pending);
         async Task CheckFresh()
@@ -33,6 +33,9 @@ public static class InstallEngine
                 ReusedDownload=runtime.ReusedDownload,Message="安装包校验通过，正在按锁定路径安装。"};
             if(!commit(ready))return SmartInstall.End(job,InstallStatus.Failed,"无法保存安装状态，安装器未启动。");
             job=ready;
+            var trace=probe!=null && state.RecordInstallChanges ?
+                await Task.Run(()=>InstallTrace.Begin(ready,probe)) : null;
+            if(probe!=null)ticket.Check(state,false);
             int exit=await runtime.Launch();
             job=job with {Status=InstallStatus.Verifying,ExitCode=exit,VerifyingAt=DateTimeOffset.Now,Message="正在读取 Windows 登记信息并核对主程序位置。"};
             commit(job);
@@ -40,7 +43,8 @@ public static class InstallEngine
             {
                 if(attempt>0)await Task.Delay(800*attempt);
                 var result=SmartInstall.Inspect(job,await runtime.Inventory());
-                if(exit!=0 || result.Status!=InstallStatus.NeedsReview || attempt>=3)return result;
+                if(exit!=0 || result.Status!=InstallStatus.NeedsReview || attempt>=3)
+                    return trace!=null && state.RecordInstallChanges ? await trace.Finish(result) : result;
             }
         }
         catch(OperationCanceledException) when(job.Status==InstallStatus.Downloading)

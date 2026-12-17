@@ -13,6 +13,44 @@ namespace AppIsle;
 
 public sealed partial class MainWindow
 {
+    sealed class MockInstallProbe(string root):IInstallProbe
+    {
+        public string Base(TraceArea area)=>root;
+        public Dictionary<string,long> Registry=new(){{"",8},{"View",9}};
+        public Dictionary<string,long> Keys(TraceRoot key)=>Registry;
+        public long Registration(string id)=>1;
+    }
+
+    static void CheckAppData(string folder,InstallRecord record)
+    {
+        var probe=new MockInstallProbe(folder);
+        var user=new TraceRoot(TraceArea.UserKey,@"Example\Canvas");
+        var root=new TraceRoot(TraceArea.Local,user.Name);
+        var cache=Directory.CreateDirectory(Path.Combine(folder,root.Name,"Cache")).FullName;
+        var appData=Path.GetDirectoryName(cache)!;
+        var mock=record with {Name="Canvas",PackageId="Example.Canvas",PackageName="Canvas",
+            Finished=DateTimeOffset.Now.AddDays(-1)};
+        var delta=new ChangeList([],[],[new(user,"",8,true),new(user,"View",9,true)]){MissingFolders=[root]};
+        var found=new Dictionary<string,Residue>();
+        void ScanTest(ChangeList list,params Entry[] other)
+        {
+            found.Clear();
+            RemovalScan.AddTracked(mock,list,other,found,null,probe);
+        }
+        ScanTest(delta);
+        if(found[appData].Kind!=ResidueKind.Review || found[cache].Kind!=ResidueKind.Cache ||
+            found.Values.Single(r=>r.Kind==ResidueKind.Settings).Path!=@"HKCU\Software\Example\Canvas")
+            throw new InvalidOperationException("Later cache or new app settings not recognized");
+        ScanTest(delta,new Entry("beta","Canvas Beta",null));
+        if(found.Values.Any(r=>r.Kind!=ResidueKind.Review))throw new InvalidOperationException("Shared data eligible");
+        probe.Registry["View"]++;
+        ScanTest(delta with {Folders=[new(root,1)],MissingFolders=[]});
+        if(found.Values.Any(r=>r.Kind!=ResidueKind.Review))throw new InvalidOperationException("Recreated directory or changed registry eligible");
+        Directory.Delete(cache);
+        Directory.Delete(appData);
+        Directory.Delete(Path.GetDirectoryName(appData)!);
+    }
+
     async Task<UpgradeResult> SimulateUpgrade(SoftwareUpdate item,CancellationToken token)
     {
         if(!App.Smoke || !SetupBusy)throw new InvalidOperationException("Expected an isolated queue");
@@ -155,6 +193,26 @@ public sealed partial class MainWindow
             var probeRows=RemovalScan.Find(probeReview,[example]);
             if(!probeRows.Any(r=>r.Path==cacheFolder) || probeRows.Any(r=>r.Kind!=ResidueKind.Review))
                 throw new InvalidOperationException("Unknown product cache must remain view-only");
+            var sampleBinary=Path.Combine(sampleFolder,"sample.dll");
+            File.WriteAllText(sampleBinary,"test binary");
+            var fixtureFile=new FileInfo(sampleBinary);
+            var markerEntry=new TraceFile(TraceArea.Program,fixtureFile.Name,fixtureFile.Length,fixtureFile.LastWriteTimeUtc.Ticks,
+                InstallChanges.Fingerprint(fixtureFile));
+            var mockInstall=unknownApp with {Version="1.0",Publisher="Example Studio"};
+            var history=InstallJournal.Import(mockInstall) with {Status=InstallStatus.Verified,RegistrationId=mockInstall.Id,
+                RegisteredName=mockInstall.Name,PlannedPath=sampleFolder,ExitCode=0,Changes=InstallChanges.Pack(new([markerEntry],[],[]),false)};
+            var verifiedReview=probeReview with {App=mockInstall,InstallId=history.Id};
+            if(!RemovalScan.Find(verifiedReview,[example],history).Any(r=>r.Path==sampleBinary && r.Kind==ResidueKind.Binary))
+                throw new InvalidOperationException("Tracked binary missing from review");
+            File.WriteAllText(sampleBinary,"new binary!");
+            if(RemovalScan.Find(verifiedReview,[example],history).Any(r=>r.Kind==ResidueKind.Binary))
+                throw new InvalidOperationException("Updated binary incorrectly eligible");
+            File.Delete(sampleBinary);
+            CheckAppData(sampleFolder,history);
+            var registryFixture=new TraceRoot(TraceArea.Machine64,@"Microsoft\AppIsleTest-"+Guid.NewGuid().ToString("N"));
+            if(WindowsInstallProbe.Instance.Keys(registryFixture).Count!=0)throw new InvalidOperationException("Expected missing probe key");
+            using(var software=Microsoft.Win32.Registry.LocalMachine.OpenSubKey("Software"))
+                if(software==null || WindowsInstallProbe.Written(software)<=0)throw new InvalidOperationException("Missing registry timestamp");
             Directory.Delete(cacheFolder);
             Directory.Delete(sampleFolder);
             Space.Pin(example.Key);
@@ -165,13 +223,25 @@ public sealed partial class MainWindow
             State.Removal=null;
             Save();
             Notice.IsOpen=false;
-            var cache=new Residue(@"%LOCALAPPDATA%\Example\Cache",ResidueKind.Cache);
-            var inspectResidue=ReviewResidue("示例应用",[cache,new(@"HKCU\Software\Example",ResidueKind.Settings),
-                new(@"%APPDATA%\Example",ResidueKind.Review)]);
+            var rootKey=new TraceRoot(TraceArea.UserKey,@"Example\Canvas");
+            var mockChanges=InstallChanges.Pack(new(
+                [new(TraceArea.Program,"Canvas.exe",32,12,new string('A',64)),new(TraceArea.Program,@"bin\Render.dll",99,12,new string('B',64)),
+                 new(TraceArea.Roaming,@"Example\Canvas\settings.json",12,12,null)],
+                [new(new(TraceArea.Roaming,@"Example\Canvas"),1)],
+                [new(rootKey,"",1,true),new(rootKey,"Preferences",2,true)]),false);
+            var showChanges=ShowChanges(history with {Name="Canvas",Changes=mockChanges});
+            await Task.Delay(550);
+            var changePopup=VisualTreeHelper.GetOpenPopupsForXamlRoot(Root.XamlRoot).First(p=>p.Child!=null);
+            await Capture("install-changes",changePopup.Child);
+            await SubmitDialog(showChanges,"Render.dll");
+            var cache=new Residue(@"%APPDATA%\Example\Canvas\Cache",ResidueKind.Cache,"位于安装时新增的应用目录");
+            var inspectResidue=ReviewResidue("Canvas",[cache,new(@"HKCU\Software\Example\Canvas",ResidueKind.Settings,"安装时新增 · 键结构与时间均未改变"),
+                new(@"安装目录\bin\Render.dll",ResidueKind.Binary,"安装时新增 · 大小、时间与 SHA-256 一致"),
+                new(@"%APPDATA%\Example\Canvas",ResidueKind.Review)],mockChanges);
             await Task.Delay(500);
             var residuePopup=VisualTreeHelper.GetOpenPopupsForXamlRoot(Root.XamlRoot).First(p=>p.Child!=null);
             var choices=FindChoices(residuePopup.Child).ToArray();
-            if(choices.Length!=2 || choices.Any(c=>c.IsChecked!=false))throw new InvalidOperationException("Unsafe cleanup default");
+            if(choices.Length!=3 || choices.Any(c=>c.IsChecked!=false))throw new InvalidOperationException("Unsafe cleanup default");
             ((IToggleProvider)new CheckBoxAutomationPeer(choices[0]).GetPattern(PatternInterface.Toggle)).Toggle();
             await Capture("residue",residuePopup.Child);
             await SubmitDialog(inspectResidue);

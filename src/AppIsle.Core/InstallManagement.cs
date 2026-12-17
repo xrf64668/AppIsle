@@ -79,6 +79,9 @@ public sealed record InstallRecord(
     DateTimeOffset? Started = null, DateTimeOffset? InstallerStarted = null, DateTimeOffset? VerifyingAt = null,
     bool ReusedDownload = false, string? InstallerFamily = null)
 {
+    public string? RegistrationId { get; init; }
+    public string? RegisteredName { get; init; }
+    public InstallChanges? Changes { get; init; }
     [JsonIgnore]
     public bool InProgress => Status is InstallStatus.Downloading or InstallStatus.Installing or InstallStatus.Verifying;
     [JsonIgnore]

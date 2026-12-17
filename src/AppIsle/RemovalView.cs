@@ -48,11 +48,13 @@ public sealed partial class MainWindow
         Bar.Children.Add(Pair(TrimLine(Text(status+"  ·  "+review.App.Name,14,true,Blue)),Row(check,done)));
     }
 
-    async Task<List<Residue>?> ReviewResidue(string name,List<Residue> items)
+    async Task<List<Residue>?> ReviewResidue(string name,List<Residue> items,InstallChanges? changes=null)
     {
         var body=new StackPanel{Spacing=10};
         var chosen=new List<Residue>();
         body.Children.Add(Text(name,16,true));
+        if(changes!=null)body.Children.Add(Text($"已对照安装清单 · {changes.FileCount} 个文件，{changes.KeyCount} 个注册表项"+
+            (changes.Partial?"（部分记录）":""),13,false,Blue));
         var dialog=new ContentDialog{Title="卸载后检查",XamlRoot=Root.XamlRoot,RequestedTheme=Root.RequestedTheme,
             Content=body,CloseButtonText="返回",PrimaryButtonText="检查所选",IsPrimaryButtonEnabled=false};
         if(items.Count==0)body.Children.Add(Text("在检查范围内未发现残留。部分软件使用自定义目录或共享组件。",14));
@@ -65,18 +67,25 @@ public sealed partial class MainWindow
                 if(item.Kind==ResidueKind.Review)row.Children.Add(Text("仅查看 · 可能包含设置或共享数据",13,true,Muted));
                 else
                 {
-                    var box=new CheckBox{Content=item.Kind==ResidueKind.Cache?"应用缓存 · 移入回收站":"当前用户注册表 · 先备份再删除"};
+                    var box=new CheckBox{Content=item.Kind switch
+                    {
+                        ResidueKind.Cache=>"应用缓存 · 移入回收站",
+                        ResidueKind.Binary=>"程序文件 · 移入回收站",
+                        _=>"当前用户注册表 · 先备份再删除"
+                    }};
                     box.Checked+=(_,_)=>{chosen.Add(item);dialog.IsPrimaryButtonEnabled=true;};
                     box.Unchecked+=(_,_)=>{chosen.Remove(item);dialog.IsPrimaryButtonEnabled=chosen.Count>0;};
                     row.Children.Add(box);
                 }
+                if(item.Evidence!=null)row.Children.Add(Text(item.Evidence,12,false,Muted));
                 var path=Text(item.Path,13,false,Muted);
                 path.IsTextSelectionEnabled=true;
                 row.Children.Add(path);
                 rows.Children.Add(row);
             }
             body.Children.Add(new ScrollViewer{Content=rows,MaxHeight=300});
-            body.Children.Add(Text("只列出匹配的应用目录和注册表项。系统项、共享位置和归属不明的项目只供查看。",13,false,Muted));
+            body.Children.Add(Text("系统项、共享位置和归属不明的项目只供查看。"+
+                (items.Count(i=>i.Kind==ResidueKind.Binary)>=32?"每次最多列出 32 个可清理的程序文件。":""),13,false,Muted));
         }
         if(items.All(x=>x.Kind==ResidueKind.Review))dialog.PrimaryButtonText="";
         return await dialog.ShowAsync()==ContentDialogResult.Primary?chosen:null;
@@ -90,12 +99,13 @@ public sealed partial class MainWindow
         {
             RenderContent(false);
             var entries=model.Apps;
-            var found=await Task.Run(()=>RemovalScan.Find(review,entries));
+            var tracked=review.Tracked(State.InstallHistory);
+            var found=await Task.Run(()=>RemovalScan.Find(review,entries,tracked));
             if(!AppWindow.IsVisible || State.Removal!=review)return;
-            var chosen=await ReviewResidue(review.App.Name,found);
+            var chosen=await ReviewResidue(review.App.Name,found,tracked?.Changes);
             if(chosen==null || chosen.Count==0 || State.Removal!=review)return;
             var summary=new StackPanel{Spacing=12};
-            summary.Children.Add(Text("请关闭相关软件。缓存将请求移入回收站，注册表清理可能重置应用偏好。",14));
+            summary.Children.Add(Text("请关闭相关软件。文件和缓存将请求移入回收站，注册表清理可能重置应用偏好。",14));
             summary.Children.Add(new ScrollViewer{MaxHeight=190,Content=Text(string.Join("\n\n",chosen.Select(i=>i.Path)),13,false,Muted)});
             if(chosen.Any(i=>i.Kind==ResidueKind.Settings))
                 summary.Children.Add(Text("仅备份勾选的当前用户项。备份可能包含个人设置，请妥善保管。\n"+
@@ -106,11 +116,11 @@ public sealed partial class MainWindow
             var backups=new List<string>();
             foreach(var item in chosen)
             {
-                if(State.Removal!=review || !AppWindow.IsVisible)break;
+                if(State.Removal!=review || !AppWindow.IsVisible || review.Tracked(State.InstallHistory)!=tracked)break;
                 try
                 {
                     var manual=State.Shortcuts.ToArray();
-                    var backup=await ShellLibrary.OnSta(()=>RemovalScan.Clean(review,ShellLibrary.Read(manual),item));
+                    var backup=await ShellLibrary.OnSta(()=>RemovalScan.Clean(review,ShellLibrary.Read(manual),item,tracked));
                     if(backup!=null)backups.Add(backup);
                     complete++;
                 }

@@ -164,6 +164,12 @@ public sealed partial class MainWindow
             else
             {
                 if(record.Message!=null)Panel.Children.Add(Text(record.Message,14));
+                if(record.Changes is { } changes)
+                {
+                    Panel.Children.Add(Text($"{changes.FileCount} 个文件 · {changes.FolderCount} 个数据目录 · {changes.KeyCount} 个注册表项"+
+                        (changes.Partial?"（部分记录）":""),13,false,Muted));
+                    DetailAction("\uE8FD","查看安装变更",()=>_ = ShowChanges(record));
+                }
                 if(record.Started is { } start && record.Finished is { } end)
                     Panel.Children.Add(Text("共用时  "+InstallMonitor.DisplayTime(end-start),13,false,Muted));
                 foreach(var (label,duration) in InstallMonitor.Timings(record))
@@ -211,6 +217,62 @@ public sealed partial class MainWindow
         }
         Panel.Children.Add(Rule());
         DetailAction("\uE74D","删除这条记录",()=>_ = RemoveRecord(record,false));
+    }
+
+    async Task ShowChanges(InstallRecord record)
+    {
+        if(record.Changes is not { } changes)return;
+        var data=await Task.Run(changes.Read);
+        if(data==null){Notify("无法读取变更清单，已保留安装记录。",true);return;}
+        var body=new StackPanel{Spacing=10};
+        body.Children.Add(Text(record.Name+"  ·  "+record.Version,16,true));
+        var description=Text($"{changes.FileCount} 个文件   ·   {changes.FolderCount} 个数据目录   ·   {changes.KeyCount} 个注册表项",13,false,Blue);
+        body.Children.Add(description);
+        if(changes.Partial)body.Children.Add(Text("仅记录了部分变更。个别位置无法访问或已达到扫描上限。",13,false,Muted));
+        var search=new TextBox{PlaceholderText="搜索文件、目录或注册表路径",MaxLength=240};
+        AutomationProperties.SetName(search,"搜索安装变更");
+        body.Children.Add(search);
+        var rows=new StackPanel{Spacing=10};
+        var scroll=new ScrollViewer{Content=rows,MaxHeight=258};
+        body.Children.Add(scroll);
+        var entries=data.Folders.Select(f=>("新增数据目录",WindowsInstallProbe.Display(f.Root.Area,f.Root.Name)))
+            .Concat(data.Keys.Select(k=>(k.Added?"新增注册表项":"变更注册表项",WindowsInstallProbe.Display(k.Root.Area,
+                k.Root.Name+(k.Subkey.Length==0?"":@"\"+k.Subkey)))))
+            .Concat(data.Files.Select(f=>(f.Digest==null?"新增文件":"新增程序文件 · 已记录 SHA-256",
+                WindowsInstallProbe.Display(f.Area,f.Relative)))).ToList();
+        int page=0;
+        var count=Text("",13,false,Muted);
+        Button prev=null!,next=null!;
+        prev=IconButton("\uE72B","上一页",()=>{page--;Refresh();});
+        next=IconButton("\uE72A","下一页",()=>{page++;Refresh();});
+        void Refresh()
+        {
+            var matches=entries.Where(r=>r.Item2.Contains(search.Text.Trim(),StringComparison.OrdinalIgnoreCase)).ToArray();
+            const int size=20;
+            rows.Children.Clear();
+            foreach(var (label,path) in matches.Skip(page*size).Take(size))
+            {
+                var row=new StackPanel{Spacing=2};
+                row.Children.Add(Text(label,12,false,Muted));
+                var text=Text(path,14);
+                text.IsTextSelectionEnabled=true;
+                row.Children.Add(text);
+                rows.Children.Add(row);
+            }
+            prev.IsEnabled=page>0;
+            next.IsEnabled=(page+1)*size<matches.Length;
+            count.Text=matches.Length==0?"没有匹配的变更":$"第 {page+1} / {(matches.Length+size-1)/size} 页   ·   {matches.Length} 项";
+            scroll.ChangeView(null,0,null,true);
+        }
+        search.TextChanged+=(_,_)=>{page=0;Refresh();};
+        body.Children.Add(Pair(count,Row(prev,next)));
+        body.Children.Add(Text("仅对比安装前后的相关位置，未保存注册表值。其他程序也可能在此期间写入，卸载时会再次核对。",13,false,Muted));
+        Refresh();
+        var dialog=new ContentDialog{Title="安装变更",XamlRoot=Root.XamlRoot,RequestedTheme=Root.RequestedTheme,
+            Content=body,PrimaryButtonText="完成",SecondaryButtonText="删除清单",DefaultButton=ContentDialogButton.Primary};
+        if(await dialog.ShowAsync()==ContentDialogResult.Secondary && !App.Smoke && !App.TestUI && !removalBusy &&
+            await Confirm("删除安装变更清单？","将保留安装记录和应用文件。卸载时无法再根据这份清单识别残留。","删除清单"))
+            UpdateRecord(record,record with {Changes=null});
     }
 
     async Task ImportInstallation()
@@ -262,6 +324,7 @@ public sealed partial class MainWindow
     {
         if(!await Confirm(cancel?"取消这个计划？":"删除这条记录？",
             Text(record.Name+(cancel?" 的计划将保留在已取消列表中。":" 的这条记录将从本机移除。")+
+                (record.Changes!=null?"安装变更清单也会移除。":"")+
                 "此操作不会停止安装、卸载软件或删除文件。"),cancel?"确认取消计划":"删除记录"))return;
         UpdateRecord(record,cancel?record.Finish(InstallStatus.Cancelled):null);
     }

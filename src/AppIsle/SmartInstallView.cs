@@ -79,6 +79,7 @@ public sealed partial class MainWindow
         if(cached!=null)
             body.Children.Add(Text("将复用 "+Path.GetFileName(cached.FilePath)+"。复制并重新核对官方摘要，文件不可用或不匹配时重新下载。",14,true,Blue));
         body.Children.Add(Text("校验通过后将自动运行官方安装器。主程序按指定路径安装，配置、快捷方式和缓存仍可能保存在其他目录。",14));
+        if(State.RecordInstallChanges)body.Children.Add(Text(TraceHint,13,false,Muted));
         if(recipe.ProductId is "VSCode" or "Python" or "Git")
             body.Children.Add(Text("本次不会要求安装器将软件加入 PATH。",13,false,Muted));
         body.Children.Add(Text("请先阅读并同意软件许可条款。下载安装后会自动核对位置并保存记录。",13,false,Muted));
@@ -179,7 +180,7 @@ public sealed partial class MainWindow
             bool Persist(InstallRecord record)=>state==State && !readOnly && SaveStage(
                 cached!=null && record.Status==InstallStatus.Downloading ?
                     record with {Message="正在准备并核对安装包，优先使用本地副本。"} : record);
-            var result=await InstallEngine.Run(ticket,state,pending,runtime,Persist,cancel.Token);
+            var result=await InstallEngine.Run(ticket,state,pending,runtime,Persist,cancel.Token,WindowsInstallProbe.Instance);
             bool saved=Persist(result);
             if(!saved)Notify("安装记录未能写入，请检查本机存储并重新核对软件。",true);
             else Notify(item.Name+" · "+StatusName(result.Status)+"  "+result.Message,

@@ -120,6 +120,8 @@ public sealed partial class MainWindow
         Foot.Text=$"{total} 个匹配项  ·  未改动任何环境变量";
     }
 
+    const string TraceHint="归屿会对比安装前后的文件和注册表项。变更清单仅存本机，供卸载时核对。";
+
     void RenderSettings()
     {
         Intro("外观与偏好","布局、分组和使用次数保存在这台电脑的当前用户下。");
@@ -137,6 +139,13 @@ public sealed partial class MainWindow
             Save();Notify(enabled?"已开始在本机记录启动次数和时间":"已停止记录并清空启动历史");
         }));
         Page.Children.Add(Text("关闭后清空启动次数和时间，手动分组与磁贴保持不变。",13,false,Muted));
+        Page.Children.Add(Rule());
+        Page.Children.Add(Switch("记录智能安装的文件和注册表变更",State.RecordInstallChanges,on=>
+        {
+            State.RecordInstallChanges=on;
+            if(!Save()){State.RecordInstallChanges=!on;RenderContent(false);}
+        }));
+        Page.Children.Add(Text("仅保存在本机，不记录注册表值。关闭后停止生成新清单，已有清单可在「安装记录」中删除。",13,false,Muted));
         Page.Children.Add(Rule());
         Page.Children.Add(Switch("打开主窗口时检查归屿新版本",State.CheckUpdates,on=>{State.CheckUpdates=on;Save();}));
         Info("归屿 · AppIsle",$"{VersionName}  ·  {(Preview?"预览版":"正式版")}  ·  {RuntimeInformation.ProcessArchitecture}",

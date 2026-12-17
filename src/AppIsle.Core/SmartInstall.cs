@@ -122,7 +122,8 @@ public static class SmartInstall
         var path=match==null?null:RegisteredPath(match,recipe);
         bool executable=HasProgram(path??task.PlannedPath,recipe.Executable);
         var next=task with { ActualPath=path??(executable && match!=null?task.PlannedPath:null),
-            Version=match?.Version, Publisher=match?.Publisher, Registered=match?.Installed };
+            Version=match?.Version, Publisher=match?.Publisher, Registered=match?.Installed,
+            RegistrationId=match?.Id, RegisteredName=match?.Name };
         if(task.ExitCode is 1602 or 1223)return End(next,InstallStatus.Cancelled,"安装已取消，请检查是否留有部分文件。");
         if(task.ExitCode is 3010 or 1641)return End(next,InstallStatus.NeedsReview,"安装器要求重启，请在重启后检查主程序。归屿不会自动重启电脑。");
         if(task.ExitCode is not (0 or null))return End(next,InstallStatus.Failed,$"安装器返回了错误代码 {task.ExitCode}。请检查磁盘和权限。");

@@ -3,6 +3,10 @@ namespace AppIsle.Core;
 // Only a user-requested uninstall can remove pins. A failed scan by itself is never proof of removal.
 public sealed record RemovalReview(Installation App,string[] Keys,string? Target,bool Unpin,bool Reviewed=false)
 {
+    public Guid? InstallId {get;init;}
+    public bool StaleChanges {get;init;}
+    public InstallRecord? Tracked(IEnumerable<InstallRecord> history)=>
+        InstallId!=null && InstallChanges.Match(App,history) is { } record && record.Id==InstallId ? record : null;
     static readonly StringComparer Same=StringComparer.OrdinalIgnoreCase;
     public static RemovalReview Begin(Entry app,IEnumerable<Entry> entries,bool unpin)
     {

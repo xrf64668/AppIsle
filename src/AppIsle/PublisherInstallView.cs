@@ -168,6 +168,7 @@ public sealed partial class MainWindow
             body.Children.Add(Text("主页  "+package.Homepage.IdnHost+"\n下载  "+package.Link!.IdnHost,13));
             body.Children.Add(Text("SHA-256  "+package.Digest,12,false,Muted));
             body.Children.Add(Text("将由 WinGet 安装此版本，可能请求管理员权限、修改 PATH 或文件关联。安装器可能忽略目录参数，完成后会核对位置。",14));
+            if(state.RecordInstallChanges)body.Children.Add(Text(TraceHint,13,false,Muted));
             var license=new HyperlinkButton{Content="查看软件许可",Padding=new(0)};
             license.Click+=(_,_)=>Try(()=>ShellLibrary.OpenSite(package.License!));
             body.Children.Add(license);
@@ -187,7 +188,12 @@ public sealed partial class MainWindow
                 InstallRecord result;
                 try
                 {
-                    int exit=await OnlineCatalog.Install(package,path.Path!,consent.AllowDefaultLocation);
+                    InstallTrace? trace=null;
+                    bool recordChanges=state.RecordInstallChanges;
+                    int exit=await OnlineCatalog.Install(package,path.Path!,consent.AllowDefaultLocation,()=>
+                    {
+                        if(recordChanges)trace=InstallTrace.Begin(job,WindowsInstallProbe.Instance);
+                    });
                     job=job with {Status=InstallStatus.Verifying,ExitCode=exit,VerifyingAt=DateTimeOffset.Now,Message="正在核对系统安装位置。"};
                     SaveStage(job);
                     for(int pass=0;;pass++)
@@ -197,6 +203,7 @@ public sealed partial class MainWindow
                         result=OnlineInstall.Inspect(job,installed);
                         if(exit!=0 || pass>=2 || result.Status!=InstallStatus.NeedsReview)break;
                     }
+                    if(trace!=null && state.RecordInstallChanges)result=await trace.Finish(result);
                 }
                 catch(Exception ex)
                 {

@@ -237,13 +237,22 @@ public sealed partial class MainWindow
         var body = new StackPanel { Spacing=10 };
         body.Children.Add(Text(info.Name,17,true));
         body.Children.Add(Text(RowSubtitle(app),14,false,Muted));
+        var tracked=InstallChanges.Match(info,State.InstallHistory);
+        if(tracked?.Changes?.StillRegistered(info.Id,WindowsInstallProbe.Instance)!=true)tracked=null;
+        bool stale=tracked==null && State.InstallHistory.Any(x=>x.Changes!=null &&
+            string.Equals(x.RegistrationId,info.Id,StringComparison.OrdinalIgnoreCase));
+        if(tracked?.Changes is { } changes)
+            body.Children.Add(Text($"已匹配安装清单 · {changes.FileCount} 个文件，{changes.KeyCount} 个注册表项。卸载后可核对残留。",13,false,Blue));
+        else if(stale)body.Children.Add(Text("无法确认与原安装清单一致。本次只列出可能的残留。",13,false,Muted));
         body.Children.Add(Text("请在 Windows 设置中核对名称和发布者，再选择卸载。回到归屿后核对结果，缓存和注册表项需另行确认。",14));
         var unpin=new CheckBox{Content="确认卸载后，从所有工作空间移除对应磁贴",IsChecked=true};
         body.Children.Add(unpin);
         body.Children.Add(ButtonOf("复制软件名称",()=>Copy(info.Name),flat:true));
         if(!await Confirm("前往卸载设置？",body,"打开系统设置")) return;
         if(State.Removal!=null || SetupBusy || updating || transfer!=null)return;
-        State.Removal=RemovalReview.Begin(app,model.Apps,unpin.IsChecked==true);
+        if(tracked!=null && !tracked.Changes!.StillRegistered(info.Id,WindowsInstallProbe.Instance))
+        {Notify("安装登记已变化，请刷新应用库后重试。");return;}
+        State.Removal=RemovalReview.Begin(app,model.Apps,unpin.IsChecked==true) with {InstallId=tracked?.Id,StaleChanges=stale};
         if(!Save()){State.Removal=null;return;}
         RenderContent(false);
         try

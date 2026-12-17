@@ -6,8 +6,8 @@ using Windows.Management.Deployment;
 
 namespace AppIsle;
 
-internal enum ResidueKind { Review, Cache, Settings }
-internal sealed record Residue(string Path,ResidueKind Kind);
+internal enum ResidueKind { Review, Cache, Settings, Binary }
+internal sealed record Residue(string Path,ResidueKind Kind,string? Evidence=null,long Created=0);
 
 internal static class RemovalScan
 {
@@ -62,13 +62,14 @@ internal static class RemovalScan
         return true;
     }
 
-    internal static List<Residue> Find(RemovalReview review,IReadOnlyList<Entry> entries)
+    internal static List<Residue> Find(RemovalReview review,IReadOnlyList<Entry> entries,InstallRecord? record=null,
+        Residue? selected=null)
     {
         if(!review.Reviewed || !Absent(review,entries))
             throw new InvalidOperationException("尚未确认卸载，或软件已重新安装。");
         var app=review.App;
         var profile=ResidueProfile.For(app);
-        bool exclusive=profile!=null && !entries.Any(e=>
+        bool exclusive=!review.StaleChanges && review.InstallId==null && profile!=null && !entries.Any(e=>
             e.Install!=null && profile.MayShare(e.Install) ||
             e.CanOpen && profile.RelatedNames.Any(n=>e.Name.StartsWith(n,StringComparison.OrdinalIgnoreCase)));
         var found=new Dictionary<string,Residue>(StringComparer.OrdinalIgnoreCase);
@@ -112,13 +113,83 @@ internal static class RemovalScan
                 Settings(name,false);
             }
         }
+        if(record!=null && review.Tracked([record])!=null && record.Changes?.Read() is { } changes)
+            AddTracked(record,changes,entries,found,selected,WindowsInstallProbe.Instance);
         return found.Values.OrderByDescending(r=>r.Kind).ToList();
     }
 
-    internal static string? Clean(RemovalReview review,IReadOnlyList<Entry> fresh,Residue item)
+    internal static void AddTracked(InstallRecord record,ChangeList changes,IReadOnlyList<Entry> entries,
+        Dictionary<string,Residue> found,Residue? selected,IInstallProbe probe)
     {
-        if(App.Smoke || App.TestUI || item.Kind==ResidueKind.Review || !Find(review,fresh).Contains(item))
+        var names=InstallChanges.Names(record).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach(var folder in changes.Folders.Concat(changes.MissingFolders.Select(r=>new TraceFolder(r,0))))
+        {
+            var root=folder.Root;
+            if(root.Area is not (TraceArea.Local or TraceArea.Roaming or TraceArea.Common) || !names.Contains(root.Name))continue;
+            try
+            {
+                long created=InstallTrace.FolderCreated(probe,root);
+                if(created<=0)continue;
+                var path=Path.Combine(probe.Base(root.Area),root.Name);
+                bool later=folder.Created==0;
+                bool linked=later ? root.Name.Contains('\\') && record.Finished is { } end && created>end.UtcTicks :
+                    created==folder.Created;
+                found[path]=new(path,ResidueKind.Review,later?"安装结束后出现的目录 · 保留个人数据":"安装时新增的目录 · 保留个人数据");
+                bool eligible=linked && root.Area!=TraceArea.Common && InstallChanges.Exclusive(record,root.Name,entries);
+                foreach(var suffix in ResidueProfile.CacheNames)
+                {
+                    string sub=Path.Combine(path,suffix);
+                    if(!Direct(sub))continue;
+                    found[sub]=eligible ? new(sub,ResidueKind.Cache,
+                        later?"安装后生成 · 发布者和产品目录均匹配":"位于安装时新增的应用目录",created) :
+                        new(sub,ResidueKind.Review);
+                }
+            }
+            catch(Exception){ /* A missing or inaccessible root is never a cleanup candidate. */ }
+        }
+        foreach(var group in changes.Keys.GroupBy(k=>k.Root))
+        {
+            var root=group.Key;
+            if(root.Area is not (TraceArea.UserKey or TraceArea.Machine64 or TraceArea.Machine32) || !names.Contains(root.Name))continue;
+            try
+            {
+                var current=probe.Keys(root);
+                if(current.Count==0)continue;
+                var path=WindowsInstallProbe.Display(root.Area,root.Name);
+                bool known=record.RegisteredName!=null && ResidueProfile.For(
+                    new(record.RegistrationId!,record.RegisteredName,Publisher:record.Publisher))?.Settings
+                    .Contains(root.Name,StringComparer.OrdinalIgnoreCase)==true;
+                bool canRemove=root.Area==TraceArea.UserKey && (root.Name.Contains('\\') || known) &&
+                    InstallChanges.Exclusive(record,root.Name,entries) && InstallChanges.SameTree(group,current);
+                found[path]=canRemove ? new(path,ResidueKind.Settings,"安装时新增 · 键结构与时间均未改变") :
+                    new(path,ResidueKind.Review,"注册表有安装变更记录 · 归属或当前状态无法确认");
+            }
+            catch(Exception){ /* A failed read leaves only possible review-only matches. */ }
+        }
+        var target=record.ActualPath!;
+        if(!Direct(target) || entries.Any(e=>e.Folder is { } path && (path.Equals(target,StringComparison.OrdinalIgnoreCase) ||
+            path.StartsWith(Path.TrimEndingDirectorySeparator(target)+@"\",StringComparison.OrdinalIgnoreCase))))return;
+        int shown=0;
+        foreach(var file in changes.Files)
+        {
+            if(file.Digest==null || file.Area!=TraceArea.Program)continue;
+            var path=Path.Combine(target,file.Relative);
+            if(selected!=null && selected.Path!=path || !InstallChanges.Unchanged(target,file))continue;
+            found[path]=new(path,ResidueKind.Binary,"安装时新增 · 大小、时间与 SHA-256 一致");
+            if(++shown>=32)break;
+        }
+    }
+
+    internal static string? Clean(RemovalReview review,IReadOnlyList<Entry> fresh,Residue item,InstallRecord? record=null)
+    {
+        bool Allowed()=>Find(review,fresh,record,item).Contains(item);
+        if(App.Smoke || App.TestUI || item.Kind==ResidueKind.Review || !Allowed())
             throw new InvalidOperationException("项目已变化或不允许清理。");
+        if(item.Kind==ResidueKind.Binary)
+        {
+            FileSystem.DeleteFile(item.Path,UIOption.AllDialogs,RecycleOption.SendToRecycleBin,UICancelOption.ThrowException);
+            return null;
+        }
         if(item.Kind==ResidueKind.Cache)
         {
             // Refuse the entire subtree if any entry is inaccessible or redirected.
@@ -133,13 +204,13 @@ internal static class RemovalScan
                     if(child is DirectoryInfo)pending.Push(child.FullName);
                 }
             }
-            if(!Direct(item.Path) || !Absent(review,fresh))throw new IOException("项目已改变。");
+            if(!Direct(item.Path) || !Allowed())throw new IOException("项目已改变。");
             FileSystem.DeleteDirectory(item.Path,UIOption.AllDialogs,RecycleOption.SendToRecycleBin,UICancelOption.ThrowException);
             return null;
         }
         const string prefix=@"HKCU\Software\";
-        if(!item.Path.StartsWith(prefix,StringComparison.Ordinal) ||
-            ResidueProfile.For(review.App)?.Settings.Contains(item.Path[prefix.Length..])!=true)
+        if(item.Kind!=ResidueKind.Settings || !item.Path.StartsWith(prefix,StringComparison.Ordinal) ||
+            record==null && ResidueProfile.For(review.App)?.Settings.Contains(item.Path[prefix.Length..])!=true)
             throw new InvalidOperationException("不属于已确认的专属设置。");
         string folder=Directory.CreateDirectory(Path.Combine(App.DataPath,"RegistryBackups")).FullName;
         if(!Direct(folder))throw new IOException("无法确认备份目录。");
@@ -148,7 +219,7 @@ internal static class RemovalScan
             {UseShellExecute=false,CreateNoWindow=true,ArgumentList={"export",item.Path,backup}};
         using var export=Process.Start(command)??throw new IOException("无法启动注册表备份。");
         if(!export.WaitForExit(30000) || export.ExitCode!=0 || new FileInfo(backup).Length<32 ||
-            !Absent(review,fresh))throw new IOException("备份失败或软件状态改变，已保留注册表项。");
+            !Allowed())throw new IOException("备份失败或软件状态改变，已保留注册表项。");
         Registry.CurrentUser.DeleteSubKeyTree(item.Path["HKCU\\".Length..],true);
         return backup;
     }

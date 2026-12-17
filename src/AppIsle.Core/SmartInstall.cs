@@ -50,7 +50,7 @@ public sealed record InstallTicket(Product Product, Installer Recipe, Payload Pa
         catch(FileNotFoundException) { }
     }
 
-    internal static bool IsDirectPath(string path)
+    public static bool IsDirectPath(string path)
     {
         try
         {

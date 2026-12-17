@@ -147,6 +147,8 @@ public sealed partial class MainWindow
         }));
         Page.Children.Add(Text("仅保存在本机，不记录注册表值。关闭后停止生成新清单，已有清单可在「安装记录」中删除。",13,false,Muted));
         Page.Children.Add(Rule());
+        CacheSettings();
+        Page.Children.Add(Rule());
         Page.Children.Add(Switch("打开主窗口时检查归屿新版本",State.CheckUpdates,on=>{State.CheckUpdates=on;Save();}));
         Info("归屿 · AppIsle",$"{VersionName}  ·  {(Preview?"预览版":"正式版")}  ·  {RuntimeInformation.ProcessArchitecture}",
             ButtonOf("检查更新",()=>_ = CheckUpdates(true),primary:true));

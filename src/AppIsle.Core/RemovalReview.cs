@@ -5,6 +5,9 @@ public sealed record RemovalReview(Installation App,string[] Keys,string? Target
 {
     public Guid? InstallId {get;init;}
     public bool StaleChanges {get;init;}
+    public long CacheStamp {get;init;}
+    public CacheReport? Runtime(Preferences state)=>state.WatchRuntimeCache && CacheStamp>0 ?
+        state.CacheHistory.FirstOrDefault(c=>c.Stamp==CacheStamp && c.Matches(App)) : null;
     public InstallRecord? Tracked(IEnumerable<InstallRecord> history)=>
         InstallId!=null && InstallChanges.Match(App,history) is { } record && record.Id==InstallId ? record : null;
     static readonly StringComparer Same=StringComparer.OrdinalIgnoreCase;

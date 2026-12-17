@@ -21,6 +21,40 @@ public sealed partial class MainWindow
         public long Registration(string id)=>1;
     }
 
+    static void CheckRunningCache(string folder)
+    {
+        var probe=new MockInstallProbe(folder);
+        string exe=Path.Combine(folder,"Canvas.exe");
+        var app=new Installation("user:Canvas","Canvas","1.0","Example",Location:folder,Icon:exe);
+        var entry=new Entry("Canvas","Canvas",exe){Install=app};
+        var cache=Directory.CreateDirectory(Path.Combine(folder,app.Name,"Cache")).FullName;
+        var file=Path.Combine(cache,"test.bin");
+        bool running=true;
+        CachePoll Sample(Dictionary<string,CacheReport> active)=>CacheTracking.Poll([entry],[],active,null,true,probe,default,
+            (_,_)=>running?[exe]:[]);
+        var first=Sample([]);
+        if(first.Active.Count!=1 || first.Updates.Single().Bytes!=0)throw new InvalidOperationException("Runtime baseline");
+        File.WriteAllBytes(file,[1,2,3]);
+        var growth=Sample(first.Active);
+        // Duplicate bases must never double count the same folder.
+        if(growth.Updates.Single().Change!=3)throw new InvalidOperationException("Incorrect runtime growth");
+        running=false;
+        var end=Sample(growth.Active);
+        if(end.Active.Count!=0 || end.Updates.Count!=1 || Sample(end.Active).Updates.Count!=0)
+            throw new InvalidOperationException("Expected one exit sample");
+        var report=end.Updates.Single();
+        var found=new Dictionary<string,Residue>();
+        RemovalScan.AddRuntime(app,null,report,found,probe);
+        if(found[cache].Kind!=ResidueKind.Review || !found[cache].Evidence!.Contains("运行时记录"))
+            throw new InvalidOperationException("Runtime observation must not authorize cleanup");
+        found[cache]=new(cache,ResidueKind.Cache);
+        RemovalScan.AddRuntime(app,null,report with {Folders=[report.Folders[0] with {Created=1}]},found,probe);
+        if(found[cache].Kind!=ResidueKind.Review)throw new InvalidOperationException("Replaced cache was eligible");
+        File.Delete(file);
+        Directory.Delete(cache);
+        Directory.Delete(Path.GetDirectoryName(cache)!);
+    }
+
     static void CheckAppData(string folder,InstallRecord record)
     {
         var probe=new MockInstallProbe(folder);
@@ -209,6 +243,9 @@ public sealed partial class MainWindow
                 throw new InvalidOperationException("Updated binary incorrectly eligible");
             File.Delete(sampleBinary);
             CheckAppData(sampleFolder,history);
+            CheckRunningCache(sampleFolder);
+            if(Environment.ProcessPath is not { } self || !CacheTracking.Running([self],default).Contains(self))
+                throw new InvalidOperationException("Current executable not detected");
             var registryFixture=new TraceRoot(TraceArea.Machine64,@"Microsoft\AppIsleTest-"+Guid.NewGuid().ToString("N"));
             if(WindowsInstallProbe.Instance.Keys(registryFixture).Count!=0)throw new InvalidOperationException("Expected missing probe key");
             using(var software=Microsoft.Win32.Registry.LocalMachine.OpenSubKey("Software"))
@@ -234,10 +271,43 @@ public sealed partial class MainWindow
             var changePopup=VisualTreeHelper.GetOpenPopupsForXamlRoot(Root.XamlRoot).First(p=>p.Child!=null);
             await Capture("install-changes",changePopup.Child);
             await SubmitDialog(showChanges,"Render.dll");
-            var cache=new Residue(@"%APPDATA%\Example\Canvas\Cache",ResidueKind.Cache,"位于安装时新增的应用目录");
-            var inspectResidue=ReviewResidue("Canvas",[cache,new(@"HKCU\Software\Example\Canvas",ResidueKind.Settings,"安装时新增 · 键结构与时间均未改变"),
-                new(@"安装目录\bin\Render.dll",ResidueKind.Binary,"安装时新增 · 大小、时间与 SHA-256 一致"),
-                new(@"%APPDATA%\Example\Canvas",ResidueKind.Review)],mockChanges);
+            var cacheApp=new Installation("user:Canvas","Canvas","1.0","Example");
+            var cacheRoot=new TraceRoot(TraceArea.Roaming,@"Example\Canvas");
+            var cacheReport=new CacheReport(cacheApp.Id,cacheApp.Name,"1.0","Example",1,DateTimeOffset.Now,18*1048576,
+                [new(cacheRoot,"Cache",1,24*1048576,124),new(cacheRoot,"GPUCache",1,5*1048576,31),
+                    new(cacheRoot,"Code Cache",1,2*1048576,16)],false);
+            State.WatchRuntimeCache=true;
+            cacheActive[cacheApp.Id]=cacheReport;
+            var cacheDialog=ShowRuntimeCache(cacheApp);
+            await Task.Delay(500);
+            var cachePopup=VisualTreeHelper.GetOpenPopupsForXamlRoot(Root.XamlRoot).First(p=>p.Child!=null);
+            await Capture("runtime-cache",cachePopup.Child);
+            await SubmitDialog(cacheDialog);
+            cacheActive.Clear();
+            State.WatchRuntimeCache=false;
+            var cache=new Residue(@"%APPDATA%\Example\Canvas\Cache",ResidueKind.Cache,"运行时记录 · 24.0 MB");
+            var registry=new Residue(@"HKCU\Software\Example\Canvas",ResidueKind.Settings,"安装时新增 · 键结构与时间均未改变");
+            var binary=new Residue(@"安装目录\bin\Render.dll",ResidueKind.Binary,"安装时新增 · 大小、时间与 SHA-256 一致");
+            var dataFolder=new Residue(@"%APPDATA%\Example\Canvas",ResidueKind.Review);
+            int passes=0;
+            var second=await RemovalPass.Twice(_=>Task.FromResult<List<Residue>>(++passes==1?
+                [registry,binary,dataFolder,new("gone",ResidueKind.Review)]:[cache,registry,binary,dataFolder]),
+                _=>{},TimeSpan.FromMilliseconds(20),default);
+            if(second.Gone!=1 || second.Added!=1 || second.Changed!=0 ||
+                new RemovalPass([cache],[cache with {CacheCreated=99}]).Changed!=1)
+                throw new InvalidOperationException("Incorrect second pass");
+            using(var cancelReview=new CancellationTokenSource())
+            {
+                try
+                {
+                    await RemovalPass.Twice(_=>{passes++;return Task.FromResult<List<Residue>>([cache]);},
+                        _=>cancelReview.Cancel(),TimeSpan.FromSeconds(1),cancelReview.Token);
+                    throw new InvalidOperationException("A cancelled removal review returned results");
+                }
+                catch(OperationCanceledException) when(cancelReview.IsCancellationRequested){}
+                if(passes!=3)throw new InvalidOperationException("Cancelled second scan ran");
+            }
+            var inspectResidue=ReviewResidue("Canvas",second.Items,mockChanges,second);
             await Task.Delay(500);
             var residuePopup=VisualTreeHelper.GetOpenPopupsForXamlRoot(Root.XamlRoot).First(p=>p.Child!=null);
             var choices=FindChoices(residuePopup.Child).ToArray();

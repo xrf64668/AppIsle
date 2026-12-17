@@ -19,7 +19,7 @@ public sealed partial class MainWindow
             foreach(var pair in previous)pair.Space.Tiles=pair.Tiles;
             return;
         }
-        Notify(count>0?$"已核对卸载，移除了 {count} 个磁贴。可继续检查残留。":"已核对卸载，可继续检查残留。");
+        Notify(count>0?$"已移除 {count} 个磁贴，正在检查卸载残留。":"已核对卸载，正在检查残留。");
     }
 
     void RemovalBanner(RemovalReview review)
@@ -34,36 +34,46 @@ public sealed partial class MainWindow
                 if(State.Removal==review)Notify("仍有安装记录或无法确认卸载，已保留磁贴与文件。完成卸载后可按 F5 重试。");
             }
         });
-        check.IsEnabled=!removalBusy;
         var done=IconButton("\uE711","结束卸载检查",async ()=>
         {
             if(!await Confirm("结束卸载检查？","保留剩余文件及注册表项，停止跟踪本次卸载。","结束检查") ||
                 State.Removal!=review || removalBusy)return;
-            State.Removal=null;
-            if(!Save())State.Removal=review;
+            FinishReview(review);
             RenderContent(false);
         });
         done.IsEnabled=!removalBusy;
-        var status=removalBusy?"正在处理…":review.Reviewed?"已卸载":"等待卸载";
-        Bar.Children.Add(Pair(TrimLine(Text(status+"  ·  "+review.App.Name,14,true,Blue)),Row(check,done)));
+        var label=Text("",14,true,Blue);
+        refreshRemoval=()=>
+        {
+            var status=removalBusy?"正在处理…":!review.Reviewed?"等待卸载":
+                removalPhase??(latestPass==null?"待复查":$"已复查 {latestPass.Items.Count} 项 · 新发现 {latestPass.Added} 项");
+            label.Text=status+"  ·  "+review.App.Name;
+            check.IsEnabled=!removalBusy && removalPhase==null;
+            check.Content=!review.Reviewed?"核对卸载":removalPhase!=null?"正在扫描":latestPass==null?"重新扫描":"查看结果";
+        };
+        refreshRemoval();
+        Bar.Children.Add(Pair(TrimLine(label),Row(check,done)));
     }
 
-    async Task<List<Residue>?> ReviewResidue(string name,List<Residue> items,InstallChanges? changes=null)
+    async Task<List<Residue>?> ReviewResidue(string name,List<Residue> items,InstallChanges? changes=null,RemovalPass? pass=null)
     {
         var body=new StackPanel{Spacing=10};
         var chosen=new List<Residue>();
         body.Children.Add(Text(name,16,true));
+        if(pass!=null)body.Children.Add(new Border{Background=Surface,CornerRadius=new(12),Padding=new(13,11,13,11),
+            Child=Text(pass.Summary,13,true,Blue)});
         if(changes!=null)body.Children.Add(Text($"已对照安装清单 · {changes.FileCount} 个文件，{changes.KeyCount} 个注册表项"+
             (changes.Partial?"（部分记录）":""),13,false,Blue));
-        var dialog=new ContentDialog{Title="卸载后检查",XamlRoot=Root.XamlRoot,RequestedTheme=Root.RequestedTheme,
-            Content=body,CloseButtonText="返回",PrimaryButtonText="检查所选",IsPrimaryButtonEnabled=false};
+        var dialog=new ContentDialog{Title=pass==null?"卸载后检查":"卸载后复查",XamlRoot=Root.XamlRoot,RequestedTheme=Root.RequestedTheme,
+            Content=body,CloseButtonText="返回",SecondaryButtonText="重新扫描",PrimaryButtonText="检查所选",IsPrimaryButtonEnabled=false};
         if(items.Count==0)body.Children.Add(Text("在检查范围内未发现残留。部分软件使用自定义目录或共享组件。",14));
         else
         {
             var rows=new StackPanel{Spacing=12};
-            foreach(var item in items)
+            foreach(var item in items.OrderByDescending(i=>pass?.Label(i)!=null))
             {
                 var row=new StackPanel{Spacing=4};
+                if(pass?.Label(item) is { } badge)row.Children.Add(Text(badge,12,true,Blue));
                 if(item.Kind==ResidueKind.Review)row.Children.Add(Text("仅查看 · 可能包含设置或共享数据",13,true,Muted));
                 else
                 {
@@ -88,58 +98,95 @@ public sealed partial class MainWindow
                 (items.Count(i=>i.Kind==ResidueKind.Binary)>=32?"每次最多列出 32 个可清理的程序文件。":""),13,false,Muted));
         }
         if(items.All(x=>x.Kind==ResidueKind.Review))dialog.PrimaryButtonText="";
-        return await dialog.ShowAsync()==ContentDialogResult.Primary?chosen:null;
+        return await dialog.ShowAsync() switch
+        {
+            ContentDialogResult.Primary=>chosen,
+            ContentDialogResult.Secondary=>[],
+            _=>null
+        };
     }
 
     async Task InspectResidue(RemovalReview review)
     {
-        if(App.Smoke || App.TestUI || SetupBusy || readOnly || State.Removal!=review)return;
+        if(App.Smoke || App.TestUI || SetupBusy || readOnly || State.Removal!=review || removalPhase!=null)return;
         removalBusy=true;
+        bool Visible()=>!desktopClosed && AppWindow.IsVisible && State.Removal==review && !readOnly;
         try
         {
             RenderContent(false);
-            var entries=model.Apps;
             var tracked=review.Tracked(State.InstallHistory);
-            var found=await Task.Run(()=>RemovalScan.Find(review,entries,tracked));
-            if(!AppWindow.IsVisible || State.Removal!=review)return;
-            var chosen=await ReviewResidue(review.App.Name,found,tracked?.Changes);
-            if(chosen==null || chosen.Count==0 || State.Removal!=review)return;
-            var summary=new StackPanel{Spacing=12};
-            summary.Children.Add(Text("请关闭相关软件。文件和缓存将请求移入回收站，注册表清理可能重置应用偏好。",14));
-            summary.Children.Add(new ScrollViewer{MaxHeight=190,Content=Text(string.Join("\n\n",chosen.Select(i=>i.Path)),13,false,Muted)});
-            if(chosen.Any(i=>i.Kind==ResidueKind.Settings))
-                summary.Children.Add(Text("仅备份勾选的当前用户项。备份可能包含个人设置，请妥善保管。\n"+
-                    Path.Combine(App.DataPath,"RegistryBackups"),13,false,Muted));
-            if(!await Confirm($"清理所选 {chosen.Count} 项？",summary,"确认清理") || State.Removal!=review)return;
-            int complete=0;
-            var failures=new List<string>();
-            var backups=new List<string>();
-            foreach(var item in chosen)
+            var runtime=review.Runtime(State);
+            var original=removalBaseline;
+            if(original==null)
             {
-                if(State.Removal!=review || !AppWindow.IsVisible || review.Tracked(State.InstallHistory)!=tracked)break;
+                original=await ReadResidue(review,default);
+                if(!Visible())return;
+                await Task.Delay(5000);
+            }
+            while(Visible())
+            {
+                var found=await ReadResidue(review,default);
+                if(!Visible())return;
+                removalBaseline=original;
+                latestPass=new(original,found);
+                var chosen=await ReviewResidue(review.App.Name,found,tracked?.Changes,latestPass);
+                if(chosen==null || !Visible())return;
+                original=found;
+                if(chosen.Count==0)continue;
+                var summary=new StackPanel{Spacing=12};
+                summary.Children.Add(Text("请关闭相关软件。文件和缓存将请求移入回收站，注册表清理可能重置应用偏好。清理后将自动复查。",14));
+                summary.Children.Add(new ScrollViewer{MaxHeight=190,Content=Text(string.Join("\n\n",chosen.Select(i=>i.Path)),13,false,Muted)});
+                if(chosen.Any(i=>i.Kind==ResidueKind.Settings))
+                    summary.Children.Add(Text("仅备份勾选的当前用户项。备份可能包含个人设置，请妥善保管。\n"+
+                        Path.Combine(App.DataPath,"RegistryBackups"),13,false,Muted));
+                if(!await Confirm($"清理所选 {chosen.Count} 项？",summary,"确认清理") || !Visible())return;
+                int complete=0;
+                var failures=new List<string>();
+                var backups=new List<string>();
+                foreach(var item in chosen)
+                {
+                    if(!Visible() || review.Tracked(State.InstallHistory)!=tracked || review.Runtime(State)!=runtime)break;
+                    try
+                    {
+                        var manual=State.Shortcuts.ToArray();
+                        var backup=await ShellLibrary.OnSta(()=>RemovalScan.Clean(review,ShellLibrary.Read(manual),item,tracked,runtime));
+                        if(backup!=null)backups.Add(backup);
+                        complete++;
+                    }
+                    catch(Exception ex){failures.Add(item.Path+"\n"+ex.Message);}
+                }
+
+                // Keep failure and backup details even when the follow-up scan cannot verify absence.
+                removalBaseline=found;
+                latestPass=null;
+                var result=new StackPanel{Spacing=10};
+                result.Children.Add(Text($"已执行 {complete} 项，未完成 {chosen.Count-complete} 项",16,true));
                 try
                 {
-                    var manual=State.Shortcuts.ToArray();
-                    var backup=await ShellLibrary.OnSta(()=>RemovalScan.Clean(review,ShellLibrary.Read(manual),item,tracked));
-                    if(backup!=null)backups.Add(backup);
-                    complete++;
+                    await Task.Delay(2500);
+                    var after=await ReadResidue(review,default);
+                    latestPass=new(found,after);
+                    int retained=chosen.Count(c=>after.Any(a=>a.Path.Equals(c.Path,StringComparison.OrdinalIgnoreCase)));
+                    result.Children.Add(Text(latestPass.Summary,14,true,Blue));
+                    result.Children.Add(Text(retained>0?$"仍发现 {retained} 个所选路径，可能已重新生成。请在复查列表中确认。":
+                        "本次复查未再发现所选路径。",13,false,Muted));
                 }
-                catch(Exception ex){failures.Add(item.Path+"\n"+ex.Message);}
-            }
-            var result=new StackPanel{Spacing=8};
-            result.Children.Add(Text($"已清理 {complete} 项，保留 {chosen.Count-complete} 项。",15,true));
-            foreach(var text in failures.Concat(backups.Select(b=>"注册表备份\n"+b)))
-            {
-                var row=Text(text,13,false,Muted);
-                row.IsTextSelectionEnabled=true;result.Children.Add(row);
-            }
-            if(await Confirm("清理结果",new ScrollViewer{Content=result,MaxHeight=320},"结束检查") && State.Removal==review)
-            {
-                State.Removal=null;
-                if(!Save())State.Removal=review;
+                catch(Exception ex){result.Children.Add(Text("复查未完成。"+ex.Message,14,true));}
+                foreach(var text in failures.Concat(backups.Select(b=>"注册表备份\n"+b)))
+                {
+                    var row=Text(text,13,false,Muted);
+                    row.IsTextSelectionEnabled=true;
+                    result.Children.Add(row);
+                }
+                if(!Visible())return;
+                var action=await new ContentDialog{Title="清理后复查",XamlRoot=Root.XamlRoot,RequestedTheme=Root.RequestedTheme,
+                    Content=new ScrollViewer{Content=result,MaxHeight=320},PrimaryButtonText="查看复查列表",
+                    SecondaryButtonText="结束检查",CloseButtonText="稍后"}.ShowAsync();
+                if(action==ContentDialogResult.Secondary)FinishReview(review);
+                if(action!=ContentDialogResult.Primary)return;
             }
         }
-        catch(Exception ex){Notify("卸载检查未完成。"+ex.Message,true);}
+        catch(Exception ex){latestPass=null;Notify("卸载检查未完成。"+ex.Message,true);}
         finally {removalBusy=false;if(!desktopClosed)RenderContent(false);}
     }
 }

@@ -325,6 +325,7 @@ InventoryChecks.Run(Check);
 InstallChecks.Run(Check);
 SmartChecks.Run(Check).GetAwaiter().GetResult();
 TraceChecks.Run(Check).GetAwaiter().GetResult();
+CacheChecks.Run(Check);
 OnlineChecks.Run(Check).GetAwaiter().GetResult();
 DownloadChecks.Run(Check).GetAwaiter().GetResult();
 Console.WriteLine($"{passed} checks passed.");

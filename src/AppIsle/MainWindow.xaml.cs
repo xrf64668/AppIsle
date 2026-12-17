@@ -260,8 +260,10 @@ public sealed partial class MainWindow : Window
                 try
                 {
                     model.State = store.Load();
+                    StopRemovalScan();
                     ApplyHotKey(State.QuickHotKey);
                     readOnly = editing = false;
+                    StartCacheTracking();
                     history.Clear(); history.Add(("我的应用", "",new())); position = 0;
                     model.PageName = "我的应用";
                     Search.Text = "";
@@ -298,7 +300,10 @@ public sealed partial class MainWindow : Window
             if(generation!=scanGeneration || desktopClosed)return;
             StopSelecting();
             model.Apps = entries;
+            coldCacheEntries=null;
             RefreshInstallations(entries);
+            if(State.Removal is {Reviewed:true} removed)StartRemovalScan(removed);
+            if(cacheLifetime!=null)_=CacheAfterDelay(700);
             State.EnsureWorkspace();
             model.Selected = entries.FirstOrDefault(a => a.Key == model.Selected?.Key)
                 ?? entries.FirstOrDefault(a => a.ShortName == "VS Code") ?? entries.FirstOrDefault();
@@ -485,6 +490,7 @@ public sealed partial class MainWindow : Window
 
     void RenderContent(bool top)
     {
+        refreshCacheLabel=null;
         ClearProgressLabels();
         CancelMarquee();
         itemViews.Clear();

@@ -7,7 +7,8 @@ using Windows.Management.Deployment;
 namespace AppIsle;
 
 internal enum ResidueKind { Review, Cache, Settings, Binary }
-internal sealed record Residue(string Path,ResidueKind Kind,string? Evidence=null,long Created=0);
+internal sealed record Residue(string Path,ResidueKind Kind,string? Evidence=null,long Created=0,long CacheCreated=0,
+    long CacheWritten=0);
 
 internal static class RemovalScan
 {
@@ -63,7 +64,7 @@ internal static class RemovalScan
     }
 
     internal static List<Residue> Find(RemovalReview review,IReadOnlyList<Entry> entries,InstallRecord? record=null,
-        Residue? selected=null)
+        Residue? selected=null,CacheReport? runtime=null)
     {
         if(!review.Reviewed || !Absent(review,entries))
             throw new InvalidOperationException("尚未确认卸载，或软件已重新安装。");
@@ -80,7 +81,7 @@ internal static class RemovalScan
             foreach(var suffix in ResidueProfile.CacheNames)
             {
                 var sub=Path.Combine(path,suffix);
-                if(Direct(sub))found[sub]=new(sub,caches && exclusive?ResidueKind.Cache:ResidueKind.Review);
+                if(Direct(sub))found.TryAdd(sub,new(sub,caches && exclusive?ResidueKind.Cache:ResidueKind.Review));
             }
         }
         void Settings(string relative,bool known)
@@ -115,7 +116,42 @@ internal static class RemovalScan
         }
         if(record!=null && review.Tracked([record])!=null && record.Changes?.Read() is { } changes)
             AddTracked(record,changes,entries,found,selected,WindowsInstallProbe.Instance);
+        if(runtime!=null && runtime.Stamp==review.CacheStamp && runtime.Matches(app))
+            AddRuntime(app,record,runtime,found,WindowsInstallProbe.Instance);
+        foreach(var item in found.Values.Where(r=>r.Kind==ResidueKind.Cache).ToArray())
+        {
+            if(!Direct(item.Path)){found.Remove(item.Path);continue;}
+            found[item.Path]=item with {CacheCreated=Directory.GetCreationTimeUtc(item.Path).Ticks,
+                CacheWritten=Directory.GetLastWriteTimeUtc(item.Path).Ticks};
+        }
         return found.Values.OrderByDescending(r=>r.Kind).ToList();
+    }
+
+    // Runtime observations can explain an existing decision or add a review-only location.
+    // They cannot by themselves authorize deletion, including when a directory was recreated.
+    internal static void AddRuntime(Installation app,InstallRecord? record,CacheReport runtime,
+        Dictionary<string,Residue> found,IInstallProbe probe)
+    {
+        var roots=RuntimeCache.Roots(app,record).ToHashSet();
+        foreach(var folder in runtime.Folders)
+        {
+            if(!roots.Contains(folder.Root) || !ResidueProfile.CacheNames.Contains(folder.Kind))continue;
+            try
+            {
+                var path=Path.Combine(probe.Base(folder.Root.Area),folder.Root.Name,folder.Kind);
+                if(!Direct(path))continue;
+                if(Directory.GetCreationTimeUtc(path).Ticks!=folder.Created)
+                {
+                    found[path]=new(path,ResidueKind.Review,"目录已重新创建，保留当前内容");
+                    continue;
+                }
+                var previous=found.GetValueOrDefault(path)??new(path,ResidueKind.Review);
+                var amount=folder.Bytes<1024?$"{folder.Bytes} B":Installation.FormatSize(folder.Bytes);
+                string note=$"运行时记录 · {amount}"+(runtime.Partial?"（部分统计）":"");
+                found[path]=previous with {Evidence=previous.Evidence==null?note:previous.Evidence+" · "+note};
+            }
+            catch(Exception){ /* An unreadable path adds no runtime evidence. */ }
+        }
     }
 
     internal static void AddTracked(InstallRecord record,ChangeList changes,IReadOnlyList<Entry> entries,
@@ -180,9 +216,10 @@ internal static class RemovalScan
         }
     }
 
-    internal static string? Clean(RemovalReview review,IReadOnlyList<Entry> fresh,Residue item,InstallRecord? record=null)
+    internal static string? Clean(RemovalReview review,IReadOnlyList<Entry> fresh,Residue item,InstallRecord? record=null,
+        CacheReport? runtime=null)
     {
-        bool Allowed()=>Find(review,fresh,record,item).Contains(item);
+        bool Allowed()=>Find(review,fresh,record,item,runtime).Contains(item);
         if(App.Smoke || App.TestUI || item.Kind==ResidueKind.Review || !Allowed())
             throw new InvalidOperationException("项目已变化或不允许清理。");
         if(item.Kind==ResidueKind.Binary)

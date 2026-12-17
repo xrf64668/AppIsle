@@ -147,6 +147,7 @@ public sealed partial class MainWindow
     {
         if (App.Smoke) throw new InvalidOperationException("Unexpected launch in test mode");
         ShellLibrary.Start(app);
+        if(cacheLifetime!=null)_=CacheAfterDelay(1200);
         State.Record(app); Save();
         if (State.View!=2) RenderContent(false);
         Notify("已请求打开 "+app.Name);

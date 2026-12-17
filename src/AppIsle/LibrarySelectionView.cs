@@ -140,6 +140,7 @@ public sealed partial class MainWindow
 
     void RefreshSelection()
     {
+        refreshCacheLabel=null;
         HighlightSelection();
         Panel.Children.Clear();
         DetailViewer.ChangeView(null,0,null,true);

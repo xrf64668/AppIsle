@@ -14,11 +14,15 @@ public sealed partial class MainWindow
     internal void StartDesktop(bool background,string? installer)
     {
         pendingInstaller=installer;
+        cacheClock.Tick+=async (_,_)=>await PollCache();
+        StartCacheTracking();
         tray=new TrayIcon(WinRT.Interop.WindowNative.GetWindowHandle(this),
             action=>DispatcherQueue.TryEnqueue(()=>Try(()=>TrayCommand(action))));
         Closed+=(_,_)=>
         {
             desktopClosed=true;
+            StopCacheTracking();
+            StopRemovalScan();
             tray.Dispose();
             updateCheck?.Cancel();
         };

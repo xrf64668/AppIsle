@@ -104,6 +104,8 @@ public sealed class Preferences
     public Dictionary<string,string> PackageCategories { get; set; } = [];
     public List<InstallRecord> InstallHistory { get; set; } = [];
     public bool RecordInstallChanges { get; set; } = true;
+    public bool WatchRuntimeCache { get; set; }
+    public List<CacheReport> CacheHistory { get; set; } = [];
     public List<DownloadRecord> Downloads { get; set; } = [];
     public string DownloadFolder { get; set; } = "";
     public HashSet<string> SavedProducts { get; set; } = [];

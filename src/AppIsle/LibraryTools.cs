@@ -185,6 +185,7 @@ public sealed partial class MainWindow
         }
         if(card.Children.Count>0)
             Panel.Children.Add(new Border{Child=card,Background=Surface,CornerRadius=new(14),Padding=new(13,12,13,12)});
+        if(info!=null && RuntimeCache.Executables(app).Any())CacheDetails(info);
         if(app.Folder is string directory)
         {
             var copy=IconButton("\uE8C8","复制目录",()=>Copy(directory));
@@ -252,7 +253,9 @@ public sealed partial class MainWindow
         if(State.Removal!=null || SetupBusy || updating || transfer!=null)return;
         if(tracked!=null && !tracked.Changes!.StillRegistered(info.Id,WindowsInstallProbe.Instance))
         {Notify("安装登记已变化，请刷新应用库后重试。");return;}
-        State.Removal=RemovalReview.Begin(app,model.Apps,unpin.IsChecked==true) with {InstallId=tracked?.Id,StaleChanges=stale};
+        var stamp=CacheRegistration(info);
+        State.Removal=RemovalReview.Begin(app,model.Apps,unpin.IsChecked==true) with
+            {InstallId=tracked?.Id,StaleChanges=stale,CacheStamp=stamp};
         if(!Save()){State.Removal=null;return;}
         RenderContent(false);
         try

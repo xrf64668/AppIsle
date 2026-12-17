@@ -168,9 +168,40 @@ Check(QuickSearch.Find(entries,quick,"vscode").Single()==entries[0] &&
 Check(QuickSearch.Find([new("unavailable","Git",null){Missing=true},new("only","Git",null){InstallOnly=true},..entries],
     quick,"git").Single()==entries[1],"only launchable results");
 Check(QuickSearch.Find([new("other","Git Extensions",null),..entries],quick,"git",1).Single()==entries[1],"exact name before partial hits");
-state.SeedSpaces(entries);
-Check(state.Spaces.Count==3 && state.Spaces[1].Tiles.Count==3, "initial workspaces");
-Check(state.Spaces[2].Tiles.Single().Key=="music", "entertainment");
+state.EnsureWorkspace();
+Check(state.Spaces.Count==1 && state.Spaces.Single().Tiles.Count==0,"new workspace starts empty");
+state.Spaces.Add(new(){Name="工作"});
+state.Spaces.Add(new(){Name="娱乐"});
+state.Spaces[1].Pin("code");state.Spaces[1].Pin("git");state.Spaces[1].Pin("chat");
+state.Spaces[2].Pin("music");
+var calculator=new Entry("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App","Calculator",null);
+var allUsers=new Entry("userApp","Editor",null){Install=new("machine","Editor",Publisher:"Microsoft Corporation",Scope:"所有用户")};
+Check(state.Origin(calculator)==AppOrigin.System && state.Origin(allUsers)==AppOrigin.Personal &&
+    state.Origin(entries[3])==AppOrigin.Unknown,"distinguish system package, all-user desktop and unknown launcher");
+Check(state.Origin(new("Microsoft.BingWeather_8wekyb3d8bbwe!App","Weather",null))==AppOrigin.System &&
+    state.Origin(new("MicrosoftCorporationII.QuickAssist_8wekyb3d8bbwe!App","Quick Assist",null))==AppOrigin.System &&
+    state.Origin(new("Microsoft.WindowsCalculator_other!App","Calculator",null))==AppOrigin.Unknown,
+    "recognize inbox families without matching names from other publishers");
+Check(state.Origin(new("sample","Store",null){Install=new("x","Store",PackageFamily:"Vendor.App_8wekyb3d8bbwe")})==
+    AppOrigin.Personal,"not all Store apps are system apps");
+Check(new LibraryQuery(Origin:AppOrigin.Personal).Apply([calculator,allUsers],state,null,"",DateTimeOffset.Now)
+    .Single()==allUsers,"filter app origin");
+state.OriginOverrides[calculator.Key]=AppOrigin.Personal;
+Check(state.Origin(calculator)==AppOrigin.Personal && state.Spaces[0].Tiles.Count==0,"manual correction never pins");
+var removalState=new Preferences{Spaces=[new(){Name="A"},new(){Name="B"}],Shortcuts=["preserve"]};
+foreach(var space in removalState.Spaces){space.Pin(allUsers.Key);space.Pin("keep");}
+var review=RemovalReview.Begin(allUsers,[allUsers,calculator],true);
+Check(review.StillPresent([allUsers]) && review.StillPresent([allUsers with{Install=null}]) &&
+    review.StillPresent([allUsers with{Key="new"}]) && !review.StillPresent([calculator]),"uninstall requires both record and launcher gone");
+Check((review with{Unpin=false}).RemovePins(removalState)==0 && (review with{Reviewed=true}).RemovePins(removalState)==0,
+    "respect pin retention and ignore a completed uninstall");
+Check(review.RemovePins(removalState)==2 && removalState.Spaces.All(s=>s.Tiles.Single().Key=="keep") &&
+    removalState.Shortcuts.Single()=="preserve","remove matched pins only across workspaces");
+Check(ResidueProfile.For(new("a","7-Zip 24.09 (x64)","1","Igor Pavlov"))?.Settings.Single()=="7-Zip" &&
+    ResidueProfile.For(new("b","7-Zip",Publisher:"Other"))==null &&
+    ResidueProfile.For(new("c","7-Zip extension",Publisher:"Igor Pavlov"))==null &&
+    ResidueProfile.For(new("d","Google Chrome",Publisher:"Google LLC"))?.Settings.Length==0,
+    "strict product and publisher match, no shared browser registry cleanup");
 Check(state.Group(entries[3])=="未分组", "unknown software");
 Check(state.Matches(entries[0],"vs CODE") && state.Matches(entries[0],"写代码"), "search with aliases");
 Check(state.Matches(entries[0],"vscode") && state.Matches(entries[0],"vs-code"), "compact code aliases");
@@ -194,7 +225,7 @@ Check(work.Tiles.Count==3,"no duplicate pins");
 Check(work.Move("git",0) && work.Tiles.First().Key=="git" && !work.Move("git",-1),"reorder by key");
 work.Pin("git").Color=4;
 Check(state.Spaces[0].Pin("git").Color!=4, "workspace isolation");
-state.SeedSpaces(entries);
+state.EnsureWorkspace();
 Check(state.Spaces.Count==3,"seeding does not reset layout");
 var filtered = new Workspace { Name="filtered" };
 var first=filtered.Pin("A"); var hidden=filtered.Pin("B"); var second=filtered.Pin("C"); var last=filtered.Pin("D");
@@ -215,7 +246,10 @@ Check(Math.Abs(fast.Value-slow.Value)<.001 && slow.Value>110 && slow.Value<150,"
 slow.Advance(-50,.25);
 Check(Math.Abs(slow.Value+50)<.5,"mid-flight retarget settles without a visible jump");
 var groups = new Preferences();
-groups.SeedSpaces(entries);
+groups.EnsureWorkspace();
+groups.Spaces.Add(new(){Name="工作"});
+groups.Spaces.Add(new(){Name="娱乐"});
+groups.Spaces[0].Pin("code");
 groups.Shortcuts.Add("custom");
 groups.Assignments["unknown"]="开发工具";
 var pinned = groups.Spaces.SelectMany(w=>w.Tiles).ToList();

@@ -24,7 +24,9 @@ public sealed partial class MainWindow
         var common = Query.Length == 0 && Filter == null && libraryQuery == new LibraryQuery()
             ? State.Frequent(items).ToList() : [];
         var others = items.Except(common).ToList();
-        visibleRows = [.. common, .. others];
+        bool separate=libraryQuery.Origin==null && libraryQuery.Order==AppOrder.Default;
+        var sections=separate?others.GroupBy(State.Origin).OrderBy(g=>g.Key).ToList():[];
+        visibleRows = [.. common, .. (separate?sections.SelectMany(g=>g):others)];
         selection.Keys.IntersectWith(visibleRows.Select(a => a.Key));
         LibraryToolbar();
         if (items.Count == 0)
@@ -52,8 +54,9 @@ public sealed partial class MainWindow
         else
         {
             if(common.Count>0) { Section("常用",common); Page.Children.Add(Rule()); }
-            if(others.Count>0) Section(Query.Length>0 ? "搜索结果" : common.Count>0 ? "其他应用" :
-                libraryQuery.Scope switch { AppScope.Installed=>"已安装软件", AppScope.Launchable=>"可启动应用", _=>"所有应用" },others);
+            if(separate)foreach(var section in sections)Section(section.Key.Label(),section.ToList());
+            else if(others.Count>0) Section(libraryQuery.Origin?.Label()??(Query.Length>0 ? "搜索结果" : common.Count>0 ? "其他应用" :
+                libraryQuery.Scope switch { AppScope.Installed=>"已安装软件", AppScope.Launchable=>"可启动应用", _=>"所有应用" }),others);
         }
         RefreshSelection();
     }
@@ -247,17 +250,37 @@ public sealed partial class MainWindow
         var tabs = new ScrollViewer { Content=workspaces, HorizontalScrollMode=ScrollMode.Enabled,
             HorizontalScrollBarVisibility=ScrollBarVisibility.Auto, VerticalScrollMode=ScrollMode.Disabled,
             VerticalScrollBarVisibility=ScrollBarVisibility.Disabled };
-        Bar.Children.Add(Pair(tabs,Row(create,manage,ButtonOf(editing?"完成布局":"编辑布局",()=>{
+        var add=ButtonOf(Row(Glyph("\uE710",14,Blue),Text("添加磁贴",14,true,Blue)),()=>_ = ChooseTiles(),"添加磁贴",flat:true);
+        var edit=ButtonOf(editing?"完成布局":"编辑布局",()=>{
             editing=!editing;details=true; Render();
-        },primary:editing))));
+        },primary:editing);
+        edit.IsEnabled=Space.Tiles.Count>0 || editing;
+        if(LibraryWidth<530)
+        {
+            Bar.Children.Add(Pair(tabs,Row(create,manage)));
+            Bar.Children.Add(Pair(add,edit));
+        }
+        else Bar.Children.Add(Pair(tabs,Row(create,manage,add,edit)));
         var entries=items.ToDictionary(a=>a.Key);
         var tiles=Space.Tiles.Where(t=>entries.ContainsKey(t.Key)).ToList();
         if (tiles.Count == 0)
         {
-            Page.Children.Add(Text("这里还没有匹配的磁贴",19,true));
-            Page.Children.Add(Text("切换到图标视图，右键单击应用即可固定到工作空间。",14,false,Muted));
-            Page.Children.Add(ButtonOf("选择应用",()=>{State.View=0; Save(); Navigate("我的应用");}));
-            if (Query.Length > 0) Page.Children.Add(ButtonOf("去找软件",()=>Navigate("找软件")));
+            bool filtered=Filter!=null || Query.Length>0;
+            var empty=new StackPanel{Spacing=12,Padding=new(16,40,16,40),HorizontalAlignment=Center};
+            empty.Children.Add(Glyph("\uE80A",40,Blue));
+            var title=Text(filtered?"没有匹配的磁贴":Space.Tiles.Count==0?"从喜欢的应用开始":"暂时找不到已固定的应用",19,true);
+            title.TextAlignment=TextAlignment.Center;empty.Children.Add(title);
+            var note=Text(filtered?"返回完整工作空间查看所有磁贴。":Space.Tiles.Count==0?
+                "这里只显示你选择的应用。添加后可拖动排序、调整大小和颜色。":
+                "请检查磁盘连接，或在工作空间的「…」中查看不可用的磁贴。",14,false,Muted);
+            note.TextAlignment=TextAlignment.Center;empty.Children.Add(note);
+            var action=filtered?ButtonOf("显示全部磁贴",()=>Navigate("我的应用")):
+                ButtonOf("选择应用",()=>_=ChooseTiles(),primary:true);
+            action.HorizontalAlignment=Center;empty.Children.Add(action);
+            Page.Children.Add(new Border{Background=Surface,CornerRadius=new(18),Child=empty});
+            Panel.Children.Add(Text("我的工作空间",17,true));
+            Panel.Children.Add(Text("可以为工作、学习和娱乐分别创建布局。每个空间单独保存。",14,false,Muted));
+            DetailAction("\uE710","新建工作空间",()=>_=NewGroup(true));
             Foot.Text=""; return;
         }
         if (!tiles.Any(t=>t.Key==model.Selected?.Key)) model.Selected=entries[tiles[0].Key];
@@ -297,6 +320,59 @@ public sealed partial class MainWindow
         Page.Children.Add(grid);
         RenderInspector(model.Selected!,tiles.First(t=>t.Key==model.Selected!.Key),tiles);
         Foot.Text=editing?"拖动调整位置，单击编辑外观":"单击打开应用，拖动调整位置";
+    }
+
+    async Task ChooseTiles()
+    {
+        var space=Space;
+        var owner=State;
+        var available=model.Apps.Where(a=>a.CanOpen && !space.Tiles.Any(t=>t.Key==a.Key))
+            .OrderBy(State.Origin).ThenBy(a=>a.Name).ToList();
+        if(available.Count==0){Notify(inventoryReady?"没有可添加的应用。":"正在读取应用，请稍后重试。");return;}
+        var search=new TextBox{PlaceholderText="搜索应用",CornerRadius=new(12)};
+        var list=new StackPanel{Spacing=3};
+        var count=Text("尚未选择",13,false,Muted);
+        var selected=new List<Entry>();
+        var body=new StackPanel{Spacing=8};
+        body.Children.Add(search);
+        body.Children.Add(new ScrollViewer{Content=list,MaxHeight=310});
+        body.Children.Add(count);
+        var dialog=new ContentDialog{Title=$"添加到「{space.Name}」",Content=body,PrimaryButtonText="添加磁贴",
+            CloseButtonText="取消",IsPrimaryButtonEnabled=false,RequestedTheme=Root.RequestedTheme,XamlRoot=Root.XamlRoot};
+        void Fill()
+        {
+            list.Children.Clear();
+            foreach(var group in available.Where(a=>owner.Matches(a,search.Text.Trim())).GroupBy(owner.Origin))
+            {
+                list.Children.Add(Text(group.Key.Label(),13,true,Muted));
+                foreach(var app in group)
+                {
+                    var choice=new CheckBox{Content=Leading(AppIcon(app,25),TrimLine(Text(app.Name,14))),
+                        HorizontalAlignment=Stretch,IsChecked=selected.Contains(app)};
+                    Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(choice,app.Name);
+                    void Change(object sender,RoutedEventArgs args)
+                    {
+                        if(choice.IsChecked==true)selected.Add(app);else selected.Remove(app);
+                        count.Text=$"已选 {selected.Count} 项";
+                        dialog.IsPrimaryButtonEnabled=selected.Count>0;
+                    }
+                    choice.Checked+=Change;
+                    choice.Unchecked+=Change;
+                    list.Children.Add(choice);
+                }
+            }
+            if(list.Children.Count==0)list.Children.Add(Text("没有匹配的应用",14,false,Muted));
+        }
+        search.TextChanged+=(_,_)=>Fill();
+        Fill();
+        try {if(await dialog.ShowAsync()!=ContentDialogResult.Primary || owner!=State || !State.Spaces.Contains(space))return;}
+        catch(System.Runtime.InteropServices.COMException){return;}
+        var previous=space.Tiles.ToList();
+        foreach(var item in selected)
+            if(model.Apps.Any(a=>a.Key==item.Key && a.CanOpen))space.Pin(item.Key);
+        if(!Save()){space.Tiles=previous;return;}
+        model.Selected=selected.FirstOrDefault();
+        Navigate("我的应用");
     }
 
     void ActivateTile(Entry app)

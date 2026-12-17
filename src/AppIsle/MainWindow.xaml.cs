@@ -64,6 +64,7 @@ public sealed partial class MainWindow : Window
         }
         try { model.State = store.Load(); }
         catch (Exception ex) { readOnly = true; App.Log(ex); }
+        State.EnsureWorkspace();
         SetTheme();
         noticeTimer.Tick += (_,_) => { Notice.IsOpen = false; noticeTimer.Stop(); };
         Root.Loaded += async (_,_) =>
@@ -126,11 +127,14 @@ public sealed partial class MainWindow : Window
         Activated += (_, e) =>
         {
             if (e.WindowActivationState == WindowActivationState.Deactivated) tileDrag?.Cancel();
+            else if(ready && inventoryReady && !removalBusy && !SetupBusy && !HasDialog &&
+                State.Removal is {Reviewed:false})_=Scan();
         };
         Closed += (_, _) => {tileDrag?.Detach();lookup?.Cancel();};
         AppWindow.Closing += (_,args)=>
         {
             if(HideToTray()){args.Cancel=true;return;}
+            if(removalBusy){args.Cancel=true;Notify("请等待卸载检查结束。");return;}
             if(upgradeQueue!=null){args.Cancel=true;Navigate(UpdatesPage);Notify("请在安装器结束后退出。");return;}
             if(transfer!=null){args.Cancel=true;transfer.Cancel();Notify("正在取消任务，请稍后关闭。");return;}
             if(!SetupBusy)return;
@@ -288,12 +292,14 @@ public sealed partial class MainWindow : Window
         {
             var entries = await ShellLibrary.OnSta(() => ShellLibrary.Read(manual));
             if (generation != scanGeneration) return;
+            if(State.Removal is { Reviewed:false } review && !SetupBusy && !readOnly &&
+                await Task.Run(()=>RemovalScan.Absent(review,entries)) && State.Removal==review &&
+                generation==scanGeneration && !SetupBusy)ConfirmRemoval(review);
+            if(generation!=scanGeneration || desktopClosed)return;
             StopSelecting();
             model.Apps = entries;
             RefreshInstallations(entries);
-            State.SeedSpaces(entries);
-            if (State.Spaces.Count == 0) State.Spaces.Add(new() {Name="日常"});
-            State.SpaceIndex = Math.Clamp(State.SpaceIndex, 0, State.Spaces.Count - 1);
+            State.EnsureWorkspace();
             model.Selected = entries.FirstOrDefault(a => a.Key == model.Selected?.Key)
                 ?? entries.FirstOrDefault(a => a.ShortName == "VS Code") ?? entries.FirstOrDefault();
             Render();
@@ -456,16 +462,17 @@ public sealed partial class MainWindow : Window
                 manage.Flyout = GroupMenu(CurrentPage);
                 Actions.Children.Add(manage);
             }
-            string[] labels = ["图标视图","列表视图","磁贴布局"];
-            string[] glyphs = ["\uECA5","\uE8FD","\uE80A"];
-            for (var i=0;i<3;i++)
+            Views.Children.Add(Tabs(["图标","列表","磁贴"],State.View,view=>
             {
-                int view=i;
-                Views.Children.Add(IconButton(glyphs[i],labels[i],()=>{
-                    if (view == 2) { StopSelecting(); libraryQuery = new(); }
-                    State.View=view; Save(); Render();
-                },State.View==i));
-            }
+                if(view==State.View)return;
+                StopSelecting();
+                editing=false;
+                State.View=view;
+                if(view==2){libraryQuery=new();Search.Text="";}
+                Save();
+                Render();
+                Viewer.ChangeView(null,0,null,true);
+            }));
             if(Root.ActualWidth>=1090)Actions.Children.Add(IconButton("\uE765","快速启动 · Ctrl + J",ToggleQuick));
             Actions.Children.Add(IconButton("\uE710","添加本地应用",()=>_ = AddApp()));
             Tools.Children.Add(IconButton("\uE946","切换详情",()=>{details=!details;Render();},details));
@@ -490,7 +497,11 @@ public sealed partial class MainWindow : Window
         Foot.Text = "";
         if (top) Viewer.ChangeView(null,0,null,true);
         if (!IsLibrary) DetailViewer.ChangeView(null,0,null,true);
-        if (IsLibrary) RenderLibrary();
+        if (IsLibrary)
+        {
+            RenderLibrary();
+            if(State.Removal!=null && !selectMode)RemovalBanner(State.Removal);
+        }
         else switch (CurrentPage)
         {
             case "找软件": RenderCatalog(); break;

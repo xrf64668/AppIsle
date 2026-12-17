@@ -98,12 +98,15 @@ internal static class InstalledApps
                     try { location = LocalPath(package.InstalledPath); } catch (Exception) { }
                     try { publisher = package.PublisherDisplayName; } catch (Exception) { }
                     try { date = DateOnly.FromDateTime(package.InstalledDate.LocalDateTime); } catch (Exception) { }
+                    bool system=false;
+                    try {system=package.SignatureKind==Windows.ApplicationModel.PackageSignatureKind.System;}
+                    catch(Exception){ /* Some package registrations lack signature metadata. */ }
                     foreach (int index in indexes)
                     {
                         var app = apps[index];
                         var info = new Installation(family, app.Name, $"{v.Major}.{v.Minor}.{v.Build}.{v.Revision}",
                             publisher, location, Installed: date, PackageFamily: family, Scope: "当前用户");
-                        apps[index] = app with { Install = info };
+                        apps[index] = app with { Install = info, SystemPackage=system };
                     }
                 }
                 catch (Exception) { /* A package may be removed while enumeration is in progress. */ }

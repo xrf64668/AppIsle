@@ -169,7 +169,7 @@ public sealed partial class MainWindow
             Notify(on?"已添加当前用户的登录启动项。":"已移除登录启动项。");
         }),"\uE7E8");
         Info("右键「使用归屿安装」",menus>0 && menus<LocalInstaller.Extensions.Count?"菜单注册不完整，请关闭后重新开启。":
-            "右键安装包 → 显示更多选项。先识别 EXE、MSI、MSIX、AppX 或 ZIP，再由你确认。",
+            "兼容菜单 · 右键安装包 → 显示更多选项。识别后由你确认。当前预览版未启用一级菜单。",
             Option("使用归屿安装",menus>0,on=>
             {
                 DesktopIntegration.SetMenu(on);

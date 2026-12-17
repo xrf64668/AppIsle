@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+(-preview\.\d+)?$')][string]$Version,
     [ValidateSet('win-x64','win-arm64')][string]$Runtime = 'win-x64',
-    [switch]$NoRestore
+    [switch]$NoRestore,
+    [switch]$BuildExplorerMenu
 )
 $ErrorActionPreference = 'Stop'
 Push-Location (Split-Path -Parent $PSScriptRoot)
@@ -16,6 +17,11 @@ try {
     if ($LASTEXITCODE) { throw 'Publish failed' }
     foreach ($resource in 'AppIsle.exe','App.xbf','MainWindow.xbf','AppIsle.pri','Assets/AppIsle.ico','Assets/AppIsle.png') {
         if (!(Test-Path -LiteralPath "$publish/$resource" -PathType Leaf)) { throw "Missing WinUI resource $resource" }
+    }
+    if($env:GITHUB_ACTIONS -eq 'true' -or $BuildExplorerMenu) {
+        # Keep the Visual Studio build environment local to this process.
+        & pwsh -NoProfile -File "$PSScriptRoot/BuildMenu.ps1" -Publish $publish -Runtime $Runtime
+        if($LASTEXITCODE){throw 'Explorer integration build failed'}
     }
     $vpkOptions = @(
         'pack', '--packId', 'AppIsle', '--packTitle', 'AppIsle', '--packAuthors', 'xrf64668',

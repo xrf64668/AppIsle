@@ -112,6 +112,27 @@ public sealed partial class MainWindow
             space.Name = name;
             Save(); RenderContent(false);
         }));
+        var missing=space.Tiles.Where(t=>!model.Apps.Any(a=>a.Key==t.Key && a.CanOpen)).ToArray();
+        if(inventoryReady && missing.Length>0)menu.Items.Add(MenuAction($"移除不可用磁贴 ({missing.Length})…",async ()=>
+        {
+            var summary=new StackPanel{Spacing=12};
+            summary.Children.Add(Text("以下入口可能已卸载，也可能只是磁盘暂时离线。仅移除当前工作空间中的磁贴。",14));
+            summary.Children.Add(new ScrollViewer{MaxHeight=220,Content=Text(string.Join("\n",missing.Select(t=>t.Key)),13,false,Muted)});
+            if(!await Confirm("移除不可用磁贴？",summary,"移除磁贴"))return;
+            var previous=space.Tiles.ToList();
+            space.Tiles.RemoveAll(t=>missing.Contains(t) && !model.Apps.Any(a=>a.Key==t.Key && a.CanOpen));
+            if(!Save())space.Tiles=previous;
+            RenderContent(true);
+        }));
+        menu.Items.Add(MenuAction("清空磁贴…",async ()=>
+        {
+            if(!await Confirm($"清空「{space.Name}」？","仅移除这个工作空间的磁贴，保留应用、快捷方式和其他布局。","清空磁贴"))return;
+            var previous=space.Tiles;
+            space.Tiles=[];
+            if(!Save())space.Tiles=previous;
+            editing=false;
+            RenderContent(true);
+        },space.Tiles.Count>0));
         menu.Items.Add(MenuAction("删除工作空间", async () =>
         {
             if (!await Confirm($"删除「{space.Name}」？",

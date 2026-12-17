@@ -16,7 +16,8 @@ public sealed record Entry(string Key, string Name, string? Target, string? Icon
     public string? Folder => Install?.Location ?? (Target == null ? null : Path.GetDirectoryName(Target));
     public string? Drive => Folder is { Length: > 1 } path && path[1] == ':' ? path[..2].ToUpperInvariant() : null;
     public string Source => Install?.PackageFamily != null ? "Windows 应用包" :
-        Install != null ? "桌面软件" : Manual ? "手动添加" : "系统入口";
+        Install != null ? "桌面软件" : Manual ? "手动添加" : "启动入口";
+    public bool SystemPackage { get; init; }
     public Product? Product => Catalog.ForName(Name);
     public string SuggestedGroup => Product?.Group ?? Name switch
     {
@@ -87,6 +88,9 @@ public sealed class Preferences
     public Dictionary<string, int> GroupColors { get; set; } = [];
     public Dictionary<string, string> SuggestedGroups { get; set; } = [];
     public Dictionary<string, string> Assignments { get; set; } = [];
+    public Dictionary<string,AppOrigin> OriginOverrides { get; set; } = [];
+    public RemovalReview? Removal { get; set; }
+    public AppOrigin Origin(Entry app)=>OriginOverrides.TryGetValue(app.Key,out var kind) ? kind : AppOrigins.Detect(app);
     public Dictionary<string, int> Launches { get; set; } = [];
     public Dictionary<string, DateTimeOffset> LastLaunch { get; set; } = [];
     public List<Workspace> Spaces { get; set; } = [];
@@ -187,26 +191,10 @@ public sealed class Preferences
             app.Product?.Matches(search, group) == true;
     }
 
-    public void SeedSpaces(IReadOnlyList<Entry> apps)
+    public void EnsureWorkspace()
     {
-        if (Spaces.Count > 0) return;
-        apps = apps.Where(a => a.CanOpen).ToList();
-        if (apps.Count == 0) return;
-        foreach (var name in new[] { "日常", "工作", "娱乐" })
-        {
-            var space = new Workspace { Name = name };
-            var candidates = apps.Where(a => name switch {
-                "工作" => Group(a) is "办公学习" or "开发工具" or "设计创作",
-                "娱乐" => Group(a) == "影音娱乐",
-                _ => Group(a) != "未分组"
-            });
-            var initial = candidates.Take(9).ToList();
-            if (name == "日常" && initial.Count < 5)
-                initial = initial.Concat(apps).DistinctBy(a => a.Key).Take(9).ToList();
-            foreach (var item in initial) space.Pin(item.Key);
-            if (space.Tiles.Count > 0) space.Tiles[0].Size = TileSize.Wide;
-            Spaces.Add(space);
-        }
+        if(Spaces.Count==0)Spaces.Add(new(){Name="我的磁贴"});
+        SpaceIndex=Math.Clamp(SpaceIndex,0,Spaces.Count-1);
     }
 }
 

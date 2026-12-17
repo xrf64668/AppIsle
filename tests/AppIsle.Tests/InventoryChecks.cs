@@ -49,9 +49,8 @@ static class InventoryChecks
         check(View(new(AppScope.Installed,Source:"桌面软件"),"acme","开发工具").Single()==editor &&
             View(new(),"3.5").Single()==editor,"combine publisher, version and group search");
         check(View(new(Status:AppStatus.Ungrouped)).Count==3,"exclude assigned apps from ungrouped filter");
-        state.SeedSpaces(apps);
-        check(state.Spaces.SelectMany(w=>w.Tiles).All(t=>t.Key!=stale.Key && t.Key!=reader.Key),
-            "unlaunchable rows never seed tiles");
+        state.EnsureWorkspace();
+        check(state.Spaces.All(w=>w.Tiles.Count==0),"scanning never seeds tiles");
         state.Spaces[0].Pin(editor.Key);
         check(View(new(Status:AppStatus.Pinned)).Contains(editor),"pinned filter");
         state.Record(reader);state.Record(stale);

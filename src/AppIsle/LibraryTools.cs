@@ -26,7 +26,7 @@ public sealed partial class MainWindow
 
     string RowSubtitle(Entry app)
     {
-        return string.Join("  ·  ",new[]{app.Publisher,app.Version,app.Source,app.Drive}
+        return string.Join("  ·  ",new[]{State.Origin(app).Label(),app.Publisher,app.Version,app.Source,app.Drive}
             .Where(part=>!string.IsNullOrWhiteSpace(part)));
     }
 
@@ -42,28 +42,11 @@ public sealed partial class MainWindow
     void LibraryToolbar()
     {
         if (selectMode) return;
-        var tabs = Row();
-        tabs.Spacing = 0;
         var q = libraryQuery;
-        bool compact = LibraryWidth < 515;
-        foreach (var scope in Enum.GetValues<AppScope>())
-        {
-            bool chosen = scope == q.Scope;
-            string label = scopes[(int)scope];
-            var button = ButtonOf(Text(label,13,chosen,chosen?Blue:Muted),
-                ()=>SetQuery(q with { Scope = scope }),label,flat:true);
-            button.Padding = new(compact ? 7 : 13,4,compact ? 7 : 13,4);
-            button.MinHeight = 29; button.CornerRadius = new(9);
-            if (chosen) button.Background = Dark ? Ink("474D57") : White;
-            ToolTipService.SetToolTip(button,scope switch {
-                AppScope.Installed=>"有桌面安装记录或 Windows 应用包的项目",
-                AppScope.Launchable=>"有启动入口的应用",
-                _=>"包括仅有安装记录的项目"
-            });
-            tabs.Children.Add(button);
-        }
-        var segment = new Border { Background = Surface,Padding = new(3),CornerRadius = new(12),
-            Child = tabs,HorizontalAlignment=Left,VerticalAlignment=VerticalAlignment.Center };
+        bool compact = LibraryWidth < 590;
+        AppOrigin?[] origins=[null,AppOrigin.Personal,AppOrigin.System,AppOrigin.Unknown];
+        var segment=Tabs(origins.Select(x=>x?.Label()??"全部").ToArray(),Array.IndexOf(origins,q.Origin),
+            index=>SetQuery(q with { Origin=origins[index] }));
         Button Tool(string glyph,string title,bool active=false)
         {
             if (compact) return IconButton(glyph,title,()=>{},active);
@@ -89,7 +72,7 @@ public sealed partial class MainWindow
         actions.Items.Add(MenuAction("导出当前列表…",()=>_ = Export(visibleRows),visibleRows.Count>0));
         more.Flyout=actions;
         var tools=Row(filter,sort,select,more); tools.Spacing=1;
-        if (LibraryWidth < 335)
+        if (LibraryWidth < 442)
         {
             Bar.Children.Add(segment);
             Bar.Children.Add(tools);
@@ -97,7 +80,7 @@ public sealed partial class MainWindow
         else Bar.Children.Add(Pair(segment,tools));
         if (q.Filtered || q.Order!=AppOrder.Default)
         {
-            string?[] values=[q.Source,q.Drive,q.Status==AppStatus.All?null:statuses[(int)q.Status],
+            string?[] values=[q.Scope==AppScope.All?null:scopes[(int)q.Scope],q.Source,q.Drive,q.Status==AppStatus.All?null:statuses[(int)q.Status],
                 q.Order==AppOrder.Default?null:orders[(int)q.Order]];
             var caption=Text(string.Join("  ·  ",values.Where(v=>v!=null)),13,false,Blue);
             caption.Margin=new(5,0,0,0);
@@ -116,8 +99,12 @@ public sealed partial class MainWindow
     {
         var menu = new MenuFlyout();
         var q=libraryQuery;
+        var scopeMenu=new MenuFlyoutSubItem {Text="应用范围"};
+        foreach(var scope in Enum.GetValues<AppScope>())
+            scopeMenu.Items.Add(Option(scopes[(int)scope],q.Scope==scope,()=>SetQuery(q with {Scope=scope})));
+        menu.Items.Add(scopeMenu);
         var source=new MenuFlyoutSubItem { Text="应用类型" };
-        foreach(string? kind in new string?[]{null,"桌面软件","Windows 应用包","手动添加","系统入口"})
+        foreach(string? kind in new string?[]{null,"桌面软件","Windows 应用包","手动添加","启动入口"})
             source.Items.Add(Option(kind??"全部类型",q.Source==kind,()=>SetQuery(q with { Source=kind })));
         menu.Items.Add(source);
         var disks=new MenuFlyoutSubItem { Text="所在磁盘" };
@@ -165,6 +152,24 @@ public sealed partial class MainWindow
             line.ColumnDefinitions.Add(new(){Width=GridLength.Auto});line.ColumnDefinitions.Add(new());
             Grid.SetColumn(data,1);line.Children.Add(caption);line.Children.Add(data);card.Children.Add(line);
         }
+        if(app.CanOpen && State.View!=2)
+            DetailAction("\uE840","固定到磁贴",()=>_ = PinToSpace(app));
+        var automatic="自动识别 · "+AppOrigins.Detect(app).Label();
+        string[] origins=[automatic,AppOrigin.Personal.Label(),AppOrigin.System.Label()];
+        var selected=State.OriginOverrides.TryGetValue(app.Key,out var manual)?manual.Label():automatic;
+        Panel.Children.Add(Text("应用归属",13,false,Muted));
+        Panel.Children.Add(Choice(origins,selected,value=>
+        {
+            var current=State;
+            if(value==automatic)current.OriginOverrides.Remove(app.Key);
+            else current.OriginOverrides[app.Key]=value==origins[1]?AppOrigin.Personal:AppOrigin.System;
+            if(!Save())
+            {
+                if(selected==automatic)current.OriginOverrides.Remove(app.Key);
+                else current.OriginOverrides[app.Key]=manual;
+            }
+            RenderContent(false);
+        },"应用归属"));
         if(info!=null || app.Version!=null) Field(info?.Version==null && app.FileVersion!=null?"文件版本":"版本",app.Version);
         if(info!=null)
         {
@@ -204,7 +209,7 @@ public sealed partial class MainWindow
         Panel.Children.Add(Rule());
         if(app.Product is { } product)
             DetailAction("\uE774","访问官网",()=>ShellLibrary.OpenSite(product.Site),product.Site.Host);
-        if(app.CanOpen) DetailAction("\uE840","固定到磁贴",()=>_ = PinToSpace(app));
+        if(app.CanOpen && State.View==2) DetailAction("\uE840","固定到其他工作空间",()=>_ = PinToSpace(app));
         if(app.Manual) DetailAction("\uE738","从应用库移除",()=>
         {
             State.Shortcuts.Remove(app.Key);
@@ -225,13 +230,22 @@ public sealed partial class MainWindow
 
     async Task OpenRemoval(Entry app)
     {
-        if (app.Install is not { Removable:true } info || App.Smoke) return;
+        if (app.Install is not { Removable:true } info || App.Smoke || App.TestUI) return;
+        if(SetupBusy || transfer!=null || updating || removalBusy || readOnly)
+        {Notify("请等待任务结束，并确认本地设置可保存。");return;}
+        if(State.Removal!=null){Notify("请先完成上方的卸载检查，或点 × 结束检查。");return;}
         var body = new StackPanel { Spacing=10 };
         body.Children.Add(Text(info.Name,17,true));
         body.Children.Add(Text(RowSubtitle(app),14,false,Muted));
-        body.Children.Add(Text("将在 Windows 设置中继续。请核对应用名称和发布者，再选择卸载。完成后按 F5 刷新应用库。",14));
+        body.Children.Add(Text("请在 Windows 设置中核对名称和发布者，再选择卸载。回到归屿后核对结果，缓存和注册表项需另行确认。",14));
+        var unpin=new CheckBox{Content="确认卸载后，从所有工作空间移除对应磁贴",IsChecked=true};
+        body.Children.Add(unpin);
         body.Children.Add(ButtonOf("复制软件名称",()=>Copy(info.Name),flat:true));
         if(!await Confirm("前往卸载设置？",body,"打开系统设置")) return;
+        if(State.Removal!=null || SetupBusy || updating || transfer!=null)return;
+        State.Removal=RemovalReview.Begin(app,model.Apps,unpin.IsChecked==true);
+        if(!Save()){State.Removal=null;return;}
+        RenderContent(false);
         try
         {
             var uri = new Uri("ms-settings:appsfeatures");

@@ -92,9 +92,9 @@ public enum AppOrder { Default, Name, Installed, LastLaunch, Size, Frequency }
 public enum AppStatus { All, Ungrouped, Recent, Inactive, Missing, Pinned, RecordOnly }
 
 public sealed record LibraryQuery(AppScope Scope = AppScope.All, AppOrder Order = AppOrder.Default,
-    string? Source = null, string? Drive = null, AppStatus Status = AppStatus.All)
+    string? Source = null, string? Drive = null, AppStatus Status = AppStatus.All, AppOrigin? Origin=null)
 {
-    public bool Filtered => Source != null || Drive != null || Status != AppStatus.All;
+    public bool Filtered => Source != null || Drive != null || Status != AppStatus.All || Scope != AppScope.All;
 
     public List<Entry> Apply(IEnumerable<Entry> entries, Preferences state, string? group, string query,
         DateTimeOffset now)
@@ -102,6 +102,7 @@ public sealed record LibraryQuery(AppScope Scope = AppScope.All, AppOrder Order 
         var cutoff = now.AddDays(-30);
         var visible = entries.Where(a =>
             (group == null || state.Group(a) == group) && state.Matches(a, query) &&
+            (Origin==null || state.Origin(a)==Origin) &&
             (Scope != AppScope.Installed || a.Install != null) &&
             (Scope != AppScope.Launchable || a.CanOpen) &&
             (Source == null || (Source == "手动添加" ? a.Manual : a.Source == Source)) &&

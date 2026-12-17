@@ -14,7 +14,7 @@ public sealed partial class MainWindow
     ProgressBar? downloadBar;
     TextBlock? percentLabel;
     int downloadPercent=-1;
-    bool SetupBusy=>setupCancellation!=null || upgradeQueue!=null;
+    bool SetupBusy=>setupCancellation!=null || upgradeQueue!=null || removalBusy;
     static string ArchLabel=>RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant();
 
     void SmartSection(InstallPath path,InstallRecord? pending)

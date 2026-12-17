@@ -119,7 +119,66 @@ public sealed partial class MainWindow
             }
             SetQuery(new());
             if(selectMode || selection.Keys.Count!=0)throw new InvalidOperationException("Selection escaped filter");
-            State.View=2; editing=true; Render();
+            var demoApps=model.Apps;
+            model.Apps=samples;
+            State.View=0;model.Selected=null;details=false;Render();
+            await Capture("origins");
+            SetQuery(new(Origin:AppOrigin.System));
+            if(visibleRows.Any(e=>State.Origin(e)!=AppOrigin.System))throw new InvalidOperationException("Origin filter failed");
+            SetQuery(new());
+            details=true;
+            State.View=2;Render();
+            if(Space.Tiles.Count!=0)throw new InvalidOperationException("Unexpected automatic pins");
+            await Capture("personal-empty");
+            static IEnumerable<CheckBox> FindChoices(DependencyObject node)
+            {
+                if(node is CheckBox box)yield return box;
+                for(int i=0;i<VisualTreeHelper.GetChildrenCount(node);i++)
+                    foreach(var match in FindChoices(VisualTreeHelper.GetChild(node,i)))yield return match;
+            }
+            if(samples.Count>0)
+            {
+                var picker=ChooseTiles();
+                await Task.Delay(500);
+                var popupRoot=VisualTreeHelper.GetOpenPopupsForXamlRoot(Root.XamlRoot).First(p=>p.Child!=null);
+                await Capture("personal-picker",popupRoot.Child);
+                foreach(var box in FindChoices(popupRoot.Child).Take(7))
+                    ((IToggleProvider)new CheckBoxAutomationPeer(box).GetPattern(PatternInterface.Toggle)).Toggle();
+                await SubmitDialog(picker);
+                if(Space.Tiles.Count!=Math.Min(7,samples.Count))throw new InvalidOperationException("Tile picker selection failed");
+            }
+            var example=new Entry("example-removal","示例应用",null){Install=new("user:Example","示例应用")};
+            var sampleFolder=Directory.CreateDirectory(Path.Combine(App.DataPath,"test-removal")).FullName;
+            var cacheFolder=Directory.CreateDirectory(Path.Combine(sampleFolder,"Cache")).FullName;
+            var unknownApp=new Installation("machine:Registry64:"+Guid.NewGuid(),"AppIsle Mock "+Guid.NewGuid(),Location:sampleFolder);
+            var probeReview=new RemovalReview(unknownApp,["mock-key"],null,false,true);
+            var probeRows=RemovalScan.Find(probeReview,[example]);
+            if(!probeRows.Any(r=>r.Path==cacheFolder) || probeRows.Any(r=>r.Kind!=ResidueKind.Review))
+                throw new InvalidOperationException("Unknown product cache must remain view-only");
+            Directory.Delete(cacheFolder);
+            Directory.Delete(sampleFolder);
+            Space.Pin(example.Key);
+            var review=RemovalReview.Begin(example,[example],true);
+            ConfirmRemoval(review);
+            if(store.Load().Removal?.Reviewed!=true || Space.Tiles.Any(t=>t.Key==example.Key))
+                throw new InvalidOperationException("Confirmed removal retained a pin");
+            State.Removal=null;
+            Save();
+            Notice.IsOpen=false;
+            var cache=new Residue(@"%LOCALAPPDATA%\Example\Cache",ResidueKind.Cache);
+            var inspectResidue=ReviewResidue("示例应用",[cache,new(@"HKCU\Software\Example",ResidueKind.Settings),
+                new(@"%APPDATA%\Example",ResidueKind.Review)]);
+            await Task.Delay(500);
+            var residuePopup=VisualTreeHelper.GetOpenPopupsForXamlRoot(Root.XamlRoot).First(p=>p.Child!=null);
+            var choices=FindChoices(residuePopup.Child).ToArray();
+            if(choices.Length!=2 || choices.Any(c=>c.IsChecked!=false))throw new InvalidOperationException("Unsafe cleanup default");
+            ((IToggleProvider)new CheckBoxAutomationPeer(choices[0]).GetPattern(PatternInterface.Toggle)).Toggle();
+            await Capture("residue",residuePopup.Child);
+            await SubmitDialog(inspectResidue);
+            if(await inspectResidue is not [var picked] || picked!=cache)throw new InvalidOperationException("Cleanup selection changed");
+            model.Apps=demoApps;
+            if(Space.Tiles.Count<3)foreach(var entry in model.Apps.Where(a=>a.CanOpen).Take(4))Space.Pin(entry.Key);
+            editing=true; Render();
             await Capture("tiles");
             if (tileDrag is { } drag && Space.Tiles.Count >= 3)
             {

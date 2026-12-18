@@ -308,7 +308,7 @@ public sealed partial class MainWindow
             if(await locate!=ContentDialogResult.Primary)throw new InvalidOperationException("Directory review unavailable");
             var protection=ReviewPersonalFiles("Canvas",new(@"D:\Applications\Canvas",
                 [new(@"我的项目\工作笔记.md",12466,1,1),new(@"我的项目\界面草图.png",2637010,2,2),
-                 new(@"工作区\偏好设置.json",3540,3,3)],false));
+                 new(@"工作区\设计存档.custom",3540,3,3){Uncertain=true}],false){IncompleteBaseline=true});
             await Task.Delay(550);
             var protectionPopup=VisualTreeHelper.GetOpenPopupsForXamlRoot(Root.XamlRoot).First(p=>p.Child!=null);
             await Capture("file-protection",protectionPopup.Child);
@@ -335,12 +335,14 @@ public sealed partial class MainWindow
             var protectedCache=new Residue(@"%APPDATA%\Example\Canvas\Code Cache",ResidueKind.Review,
                 "含文档或无法识别的文件，已保护整个目录",Protected:true);
             var registry=new Residue(@"HKCU\Software\Example\Canvas",ResidueKind.Settings,"安装时新增 · 键结构与时间均未改变");
+            var protocol=new Residue(@"HKCU\Software\Classes\canvas",ResidueKind.Protocol,
+                "专属协议仍指向已移除的程序 · 已核对卸载前的注册信息",Stamp:new string('A',64));
             var binary=new Residue(@"安装目录\bin\Render.dll",ResidueKind.Binary,"安装时新增 · 大小、时间与 SHA-256 一致");
             var dataFolder=new Residue(@"%APPDATA%\Example\Canvas",ResidueKind.Review);
             int passes=0;
             var second=await RemovalPass.Twice(_=>Task.FromResult<List<Residue>>(++passes==1?
-                [installer,protectedCache,registry,binary,dataFolder,new("gone",ResidueKind.Review)]:
-                [cache,installer,protectedCache,registry,binary,dataFolder]),
+                [installer,protectedCache,registry,protocol,binary,dataFolder,new("gone",ResidueKind.Review)]:
+                [cache,installer,protectedCache,registry,protocol,binary,dataFolder]),
                 _=>{},TimeSpan.FromMilliseconds(20),default);
             if(second.Gone!=1 || second.Added!=1 || second.Changed!=0 ||
                 new RemovalPass([cache],[cache with {CacheCreated=99}]).Changed!=1)
@@ -360,11 +362,17 @@ public sealed partial class MainWindow
             await Task.Delay(500);
             var residuePopup=VisualTreeHelper.GetOpenPopupsForXamlRoot(Root.XamlRoot).First(p=>p.Child!=null);
             var choices=FindChoices(residuePopup.Child).ToArray();
-            if(choices.Length!=4 || choices.Any(c=>c.IsChecked!=false))throw new InvalidOperationException("Unsafe cleanup default");
+            if(choices.Length!=5 || choices.Any(c=>c.IsChecked!=false))throw new InvalidOperationException("Unsafe cleanup default");
             ((IToggleProvider)new CheckBoxAutomationPeer(choices[0]).GetPattern(PatternInterface.Toggle)).Toggle();
             await Capture("residue",residuePopup.Child);
             await SubmitDialog(inspectResidue);
             if(await inspectResidue is not [var picked] || picked!=cache)throw new InvalidOperationException("Cleanup selection changed");
+            var unstable=ReviewResidue("Canvas",[protocol],pass:new([protocol with {Stamp=null}],[protocol]));
+            await Task.Delay(450);
+            var unstablePopup=VisualTreeHelper.GetOpenPopupsForXamlRoot(Root.XamlRoot).First(p=>p.Child!=null);
+            if(FindChoices(unstablePopup.Child).Any())throw new InvalidOperationException("Changed protocol eligible");
+            await ClickDialog(unstable,"SecondaryButton");
+            if(await unstable is not [])throw new InvalidOperationException("Expected protocol rescan");
             State.Theme="深色";SetTheme();
             var limited=ReviewResidue("Canvas",[],warning:probeReview.CoverageWarning(null));
             await Task.Delay(500);

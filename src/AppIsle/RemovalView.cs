@@ -61,6 +61,8 @@ public sealed partial class MainWindow
     {
         var body=new StackPanel{Spacing=10};
         var chosen=new List<Residue>();
+        items=items.Select(i=>i.Kind==ResidueKind.Protocol && (pass==null || pass.Label(i)!=null)?
+            i with {Kind=ResidueKind.Review,Evidence="协议需要连续两次核对一致，请重新扫描。"}:i).ToList();
         var eligible=items.Where(i=>i.Kind!=ResidueKind.Review).ToList();
         long bytes=eligible.Sum(i=>i.Bytes);
         var amount=bytes>0?$" · 约 {Installation.FormatSize(bytes)}":"";
@@ -94,6 +96,7 @@ public sealed partial class MainWindow
                         ResidueKind.Cache=>item.Retained>0?"仅清理已核对的缓存":"应用缓存",
                         ResidueKind.Binary=>"程序文件",
                         ResidueKind.Installer=>"更新器安装包",
+                        ResidueKind.Protocol=>"失效的应用协议 · 先备份再删除",
                         _=>"当前用户注册表 · 先备份再删除"
                     })+size};
                     void UpdateSelection()
@@ -154,10 +157,11 @@ public sealed partial class MainWindow
                 var summary=new StackPanel{Spacing=12};
                 var total=chosen.Sum(i=>i.Bytes);
                 summary.Children.Add(Text("请关闭相关软件。"+(total>0?$"约 {Installation.FormatSize(total)} 的文件将请求移入回收站。":"")+
-                    (chosen.Any(i=>i.Kind==ResidueKind.Settings)?"注册表清理可能重置应用偏好。":"")+"清理后将自动复查。",14));
+                    (chosen.Any(i=>i.Kind==ResidueKind.Settings)?"注册表清理可能重置应用偏好。":"")+
+                    (chosen.Any(i=>i.Kind==ResidueKind.Protocol)?"将移除勾选的失效链接协议。":"")+"清理后将自动复查。",14));
                 summary.Children.Add(new ScrollViewer{MaxHeight=190,Content=Text(string.Join("\n\n",chosen.Select(i=>
                     i.Retained>0?i.Path+"\n"+i.Evidence:i.Path)),13,false,Muted)});
-                if(chosen.Any(i=>i.Kind==ResidueKind.Settings))
+                if(chosen.Any(i=>i.Kind is ResidueKind.Settings or ResidueKind.Protocol))
                     summary.Children.Add(Text("仅备份勾选的当前用户项。备份可能包含个人设置，请妥善保管。\n"+
                         Path.Combine(App.DataPath,"RegistryBackups"),13,false,Muted));
                 if(!await Confirm($"清理所选 {chosen.Count} 项？",summary,"确认清理") || !Visible())return;
@@ -183,7 +187,8 @@ public sealed partial class MainWindow
                 removalBaseline=found;
                 latestPass=null;
                 var result=new StackPanel{Spacing=10};
-                result.Children.Add(Text($"已执行 {complete} 项，未完成 {chosen.Count-complete} 项",16,true));
+                result.Children.Add(RemovalCard("\uE73E",$"已执行 {complete} 项  ·  未完成 {chosen.Count-complete} 项",
+                    $"已移入回收站 {(recycled>0?Installation.FormatSize(recycled):"0 B")}  ·  注册表备份 {backups.Count} 份"));
                 State.RememberCleanup(new(review.App.Name,DateTimeOffset.Now,complete,chosen.Count,recycled,backups.Count));
                 if(!Save())result.Children.Add(Text("未能保存清理摘要，请核对下方结果。",13,true));
                 if(recycled>0)result.Children.Add(ButtonOf("在回收站中查看或还原",OpenRecycleBin,flat:true));
@@ -192,10 +197,12 @@ public sealed partial class MainWindow
                     await Task.Delay(2500);
                     var after=await ReadResidue(review,default);
                     latestPass=new(found,after);
-                    int retained=chosen.Count(c=>after.Any(a=>a.Path.Equals(c.Path,StringComparison.OrdinalIgnoreCase)));
+                    var retained=chosen.Where(c=>after.Any(a=>a.Path.Equals(c.Path,StringComparison.OrdinalIgnoreCase))).ToList();
+                    int mixed=retained.Count(c=>c.Retained>0);
                     result.Children.Add(Text(latestPass.Summary,14,true,Blue));
-                    result.Children.Add(Text(retained>0?$"仍发现 {retained} 个所选路径，可能已重新生成。请在复查列表中确认。":
-                        "本次复查未再发现所选路径。",13,false,Muted));
+                    if(mixed>0)result.Children.Add(Text($"{mixed} 个混合目录仍在原处，未选中的资料和目录结构会保留。",13,false,Muted));
+                    if(retained.Count>mixed)result.Children.Add(Text($"另有 {retained.Count-mixed} 个所选路径仍在，请在复查列表中核对。",13,false,Muted));
+                    if(retained.Count==0)result.Children.Add(Text("本次复查未再发现所选路径。",13,false,Muted));
                 }
                 catch(Exception ex){result.Children.Add(Text("复查未完成。"+ex.Message,14,true));}
                 foreach(var text in failures.Concat(backups.Select(b=>"注册表备份\n"+b)))

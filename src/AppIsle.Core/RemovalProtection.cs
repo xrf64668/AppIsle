@@ -4,16 +4,20 @@ using System.Security.Cryptography;
 namespace AppIsle.Core;
 
 // A short-lived snapshot. Personal file names and backup locations stay out of installation history.
-public sealed record PersonalFile(string Relative,long Size,long Written,long Created);
+public sealed record PersonalFile(string Relative,long Size,long Written,long Created)
+{
+    public bool Uncertain {get;init;}
+}
 public enum ProtectionScope { Unknown, Unresolved, Partial, CommonFiles, Compared }
 public sealed record ProtectionPlan(string? Root,List<PersonalFile> Files,bool Partial)
 {
     public long Bytes=>Files.Sum(f=>f.Size);
-    public bool CommonFilesOnly {get;init;}
+    public bool IncompleteBaseline {get;init;}
+    public int UncertainCount=>Files.Count(f=>f.Uncertain);
     public ProtectionScope Scope=>Root==null?ProtectionScope.Unresolved:Partial?ProtectionScope.Partial:
-        CommonFilesOnly?ProtectionScope.CommonFiles:ProtectionScope.Compared;
+        IncompleteBaseline?ProtectionScope.CommonFiles:ProtectionScope.Compared;
     public bool SameAs(ProtectionPlan other)=>Root==other.Root && Partial==other.Partial &&
-        CommonFilesOnly==other.CommonFilesOnly && Files.SequenceEqual(other.Files);
+        IncompleteBaseline==other.IncompleteBaseline && Files.SequenceEqual(other.Files);
 }
 
 public static class RemovalProtection
@@ -93,8 +97,8 @@ public static class RemovalProtection
                 .Any(path=>path.Length>0 && Within(Path.TrimEndingDirectorySeparator(path),root)))?null:root;
     }
 
-    static PersonalFile Snapshot(string root,FileInfo file)=>new(Path.GetRelativePath(root,file.FullName),
-        file.Length,file.LastWriteTimeUtc.Ticks,file.CreationTimeUtc.Ticks);
+    static PersonalFile Snapshot(string root,FileInfo file,bool uncertain=false)=>new(Path.GetRelativePath(root,file.FullName),
+        file.Length,file.LastWriteTimeUtc.Ticks,file.CreationTimeUtc.Ticks){Uncertain=uncertain};
 
     public static ProtectionPlan Inspect(Entry entry,IReadOnlyList<Entry> entries,InstallRecord? record,string? selected=null)
     {
@@ -106,37 +110,63 @@ public static class RemovalProtection
             root=DedicatedRoot(entry,entries,record,selected);
             if(root==null)return new(null,[],true);
             var changes=selected==null?record?.Changes?.Read():null;
-            var baseline=changes?.Files.Where(f=>f.Area==TraceArea.Program).ToDictionary(f=>f.Relative,Same);
-            complete=baseline!=null && record?.Changes?.Partial==false;
+            var baseline=changes==null?null:new Dictionary<string,TraceFile>(Same);
+            if(changes!=null)
+            {
+                foreach(var file in changes.Files.Where(f=>f.Area==TraceArea.Program))
+                {
+                    if(baseline!.TryAdd(file.Relative,file))continue;
+                    // A case-sensitive tree or corrupt manifest cannot prove a unique match.
+                    baseline=null;
+                    break;
+                }
+            }
+            complete=baseline!=null && (changes!.ProgramComplete??(record?.Changes?.Partial==false));
             var pending=new Queue<string>();
             pending.Enqueue(root);
             var clock=Stopwatch.StartNew();
             int visited=0;
             while(pending.TryDequeue(out var path))
             {
+                if(clock.ElapsedMilliseconds>15_000){partial=true;break;}
                 if(!InstallTicket.IsDirectPath(path)){partial=true;continue;}
-                foreach(var child in new DirectoryInfo(path).EnumerateFileSystemInfos())
+                try
                 {
-                    if(++visited>16000 || files.Count>=2000 || clock.ElapsedMilliseconds>3000)
-                        return new(root,files,true){CommonFilesOnly=!complete};
-                    if((child.Attributes&Skip)!=0 || !InstallChanges.Segment(child.Name)){partial=true;continue;}
-                    if(child is DirectoryInfo){pending.Enqueue(child.FullName);continue;}
-                    var file=(FileInfo)child;
-                    var item=Snapshot(root,file);
-                    if(baseline!=null && baseline.TryGetValue(item.Relative,out var original))
+                    foreach(var child in new DirectoryInfo(path).EnumerateFileSystemInfos())
                     {
-                        if(original.Size==item.Size && original.Modified==item.Written)continue;
+                        if(++visited>200_000 || files.Count>=InstallChanges.FileLimit || clock.ElapsedMilliseconds>15_000)
+                        {
+                            partial=true;
+                            pending.Clear();
+                            break;
+                        }
+                        if((child.Attributes&Skip)!=0 || !InstallChanges.FileSegment(child.Name)){partial=true;continue;}
+                        if(child is DirectoryInfo){pending.Enqueue(child.FullName);continue;}
+                        var file=(FileInfo)child;
+                        if(InstallChanges.Binary(file.Name))continue;
+                        var item=Snapshot(root,file);
+                        if(baseline!=null && baseline.TryGetValue(item.Relative,out var original))
+                        {
+                            if(original.Size==item.Size && original.Modified==item.Written &&
+                                (original.Created==0 || original.Created==item.Created))continue;
+                        }
+                        else if(!complete && !(record?.Finished is { } end && item.Created>end.UtcTicks))
+                        {
+                            // Missing from a partial receipt is inconclusive. Never drop an unknown
+                            // extension or extensionless file just because it may be a bundled resource.
+                            item=item with {Uncertain=true};
+                        }
+                        files.Add(item);
                     }
-                    else if(!complete && !Personal.Contains(file.Extension) && !file.Name.StartsWith('.') &&
-                        !file.Name.StartsWith("id_",StringComparison.OrdinalIgnoreCase))continue;
-                    if(!InstallChanges.Binary(file.Name))files.Add(item);
                 }
+                catch(Exception e) when(e is IOException or UnauthorizedAccessException){partial=true;}
             }
         }
         catch(Exception e) when(e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {partial=true;}
-        files.Sort((a,b)=>Same.Compare(a.Relative,b.Relative));
-        return new(root,files,partial){CommonFilesOnly=!complete};
+        int Priority(PersonalFile file)=>!file.Uncertain?0:Personal.Contains(Path.GetExtension(file.Relative))?1:2;
+        var ordered=files.OrderBy(Priority).ThenBy(f=>f.Relative,Same).ToList();
+        return new(root,ordered,partial){IncompleteBaseline=!complete};
     }
 
     // Validate the actual copies again after the user has reviewed them. Equal size and timestamps
@@ -146,12 +176,12 @@ public static class RemovalProtection
         if(plan.Root is not { } root || plan.Files.Count==0 || Within(backup,root))return false;
         foreach(var item in plan.Files)
         {
-            if(!item.Relative.Split(Path.DirectorySeparatorChar).All(InstallChanges.Segment))return false;
+            if(!item.Relative.Split(Path.DirectorySeparatorChar).All(InstallChanges.FileSegment))return false;
             var file=new FileInfo(Path.Combine(root,item.Relative));
             var copy=new FileInfo(Path.Combine(backup,item.Relative));
             if(!InstallTicket.IsDirectPath(file.DirectoryName!) || !InstallTicket.IsDirectPath(copy.DirectoryName!) ||
                 !file.Exists || !copy.Exists || ((file.Attributes|copy.Attributes)&Skip)!=0 ||
-                Snapshot(root,file)!=item || copy.Length!=item.Size)return false;
+                Snapshot(root,file,item.Uncertain)!=item || copy.Length!=item.Size)return false;
             using var source=File.OpenRead(file.FullName);
             using var saved=File.OpenRead(copy.FullName);
             if(!SHA256.HashData(source).AsSpan().SequenceEqual(SHA256.HashData(saved)))return false;
@@ -169,10 +199,10 @@ public static class RemovalProtection
         foreach(var item in plan.Files)
         {
             var segments=item.Relative.Split(Path.DirectorySeparatorChar);
-            if(!segments.All(InstallChanges.Segment))throw new IOException("备份相对路径无效。");
+            if(!segments.All(InstallChanges.FileSegment))throw new IOException("备份相对路径无效。");
             var file=new FileInfo(Path.Combine(root,item.Relative));
             if(!Within(file.FullName,root) || !InstallTicket.IsDirectPath(file.DirectoryName!) ||
-                (file.Attributes&Skip)!=0 || Snapshot(root,file)!=item)
+                (file.Attributes&Skip)!=0 || Snapshot(root,file,item.Uncertain)!=item)
                 throw new IOException("文件状态已改变，请重新检查。");
             var output=Path.Combine(backup,item.Relative);
             var folder=Path.GetDirectoryName(output)!;
@@ -184,7 +214,7 @@ public static class RemovalProtection
             copy.Flush(true);
             copy.Position=source.Position=0;
             file.Refresh();
-            if(Snapshot(root,file)!=item || copy.Length!=item.Size ||
+            if(Snapshot(root,file,item.Uncertain)!=item || copy.Length!=item.Size ||
                 !SHA256.HashData(source).AsSpan().SequenceEqual(SHA256.HashData(copy)))
                 throw new IOException("副本校验未通过，请保留原文件并重试。");
         }

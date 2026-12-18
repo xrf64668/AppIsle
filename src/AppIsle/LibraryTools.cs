@@ -247,7 +247,7 @@ public sealed partial class MainWindow
         {
             scope=await ProtectBeforeRemoval(app,tracked,stale,unpin);
             if(scope==null)return;
-            associations=await Task.Run(()=>AssociationScan.Capture(app));
+            associations=await Task.Run(()=>AssociationScan.Capture(app,tracked));
         }
         catch(Exception ex){Notify("未打开卸载设置。"+ex.Message,true);return;}
         finally {removalBusy=false;}

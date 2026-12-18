@@ -29,7 +29,7 @@ internal sealed class WindowsInstallProbe : IInstallProbe
         nint maxSubkey,nint maxClass,nint values,nint maxValueName,nint maxValue,nint security,out long written);
 
     // Open one segment at a time without following registry links. Do not read or persist value data.
-    static RegistryKey? Child(RegistryKey parent,string name,RegistryView view)
+    internal static RegistryKey? Child(RegistryKey parent,string name,RegistryView view)
     {
         const uint OpenLink=8;
         int status=RegOpenKeyEx(parent.Handle,name,OpenLink,0x20019|(int)view,out var handle);

@@ -5,7 +5,7 @@ using Windows.Management.Deployment;
 
 namespace AppIsle;
 
-internal enum ResidueKind { Review, Cache, Settings, Binary, Installer }
+internal enum ResidueKind { Review, Cache, Settings, Binary, Installer, Protocol }
 internal sealed record Residue(string Path,ResidueKind Kind,string? Evidence=null,long Created=0,long CacheCreated=0,
     long CacheWritten=0,long Bytes=0,string? Stamp=null,bool Protected=false,int Retained=0);
 
@@ -115,7 +115,8 @@ internal static class RemovalScan
             }
         }
         if(runtime!=null && (runtime.Stamp!=review.CacheStamp || !runtime.Matches(app)))runtime=null;
-        if(record!=null && review.Tracked([record])!=null && record.Changes?.Read() is { } changes)
+        var changes=record!=null && review.Tracked([record])!=null?record.Changes?.Read():null;
+        if(record!=null && changes!=null)
             AddTracked(record,changes,entries,found,selected,WindowsInstallProbe.Instance,runtime);
         else record=null;
         if(selected==null || selected.Kind==ResidueKind.Installer)
@@ -128,13 +129,15 @@ internal static class RemovalScan
                     Bytes:package.Bytes,Stamp:package.Digest);
             }
         }
-        if(selected==null)AssociationScan.AddOrphans(review,found);
+        if(selected==null || selected.Kind==ResidueKind.Protocol)AssociationScan.AddOrphans(review,found,record,changes,entries);
         if(runtime!=null)
             AddRuntime(app,record,runtime,found,WindowsInstallProbe.Instance);
         foreach(var item in found.Values.Where(r=>r.Kind==ResidueKind.Cache && (selected==null || selected.Path==r.Path)).ToArray())
         {
             if(!Direct(item.Path)){found.Remove(item.Path);continue;}
-            found[item.Path]=InspectCache(item,runtime,record?.Changes is {Partial:false});
+            // Created is set only for an independently verified product data root in AddTracked.
+            // A partial program file list says nothing about this root's own creation evidence.
+            found[item.Path]=InspectCache(item,runtime,item.Created>0 && record!=null);
         }
         return found.Values.OrderByDescending(r=>r.Kind).ToList();
     }
@@ -265,7 +268,7 @@ internal static class RemovalScan
         }
         if(item.Kind==ResidueKind.Cache)
         {
-            var scan=CacheSafety.Inspect(item.Path,sample:item.Retained>0?Sample(item,runtime):null);
+            var scan=CacheSafety.Inspect(item.Path,sample:item.Created>0 && runtime is {Partial:false}?Sample(item,runtime):null);
             if(!scan.Safe || scan.Stamp!=item.Stamp)throw new IOException("缓存内容已改变，请重新检查。");
             // A document arriving after approval must never be swept up by a recursive delete.
             RecycleFiles.Send(scan.Files);
@@ -274,7 +277,7 @@ internal static class RemovalScan
             return null;
         }
         const string prefix=@"HKCU\Software\";
-        if(item.Kind!=ResidueKind.Settings || !item.Path.StartsWith(prefix,StringComparison.Ordinal) ||
+        if(item.Kind is not (ResidueKind.Settings or ResidueKind.Protocol) || !item.Path.StartsWith(prefix,StringComparison.Ordinal) ||
             record==null)
             throw new InvalidOperationException("不属于已确认的专属设置。");
         string folder=Directory.CreateDirectory(Path.Combine(App.DataPath,"RegistryBackups")).FullName;
@@ -285,7 +288,14 @@ internal static class RemovalScan
         using var export=Process.Start(command)??throw new IOException("无法启动注册表备份。");
         if(!export.WaitForExit(30000) || export.ExitCode!=0 || new FileInfo(backup).Length<32 ||
             !Allowed())throw new IOException("备份失败或软件状态改变，已保留注册表项。");
-        Registry.CurrentUser.DeleteSubKeyTree(item.Path["HKCU\\".Length..],true);
+        var relative=item.Path["HKCU\\".Length..];
+        if(item.Kind==ResidueKind.Protocol)
+        {
+            // Remove only the four verified nodes, never recursively sweep unknown children.
+            foreach(string suffix in new[]{@"\shell\open\command",@"\shell\open",@"\shell",""})
+                Registry.CurrentUser.DeleteSubKey(relative+suffix,true);
+        }
+        else Registry.CurrentUser.DeleteSubKeyTree(relative,true);
         return backup;
     }
 }

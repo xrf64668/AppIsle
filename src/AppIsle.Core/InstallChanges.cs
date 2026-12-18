@@ -1,62 +1,133 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace AppIsle.Core;
 
 public enum TraceArea { Program, Local, Roaming, Common, UserKey, Machine64, Machine32 }
 public sealed record TraceRoot(TraceArea Area,string Name);
 public sealed record TraceFolder(TraceRoot Root,long Created);
-public sealed record TraceFile(TraceArea Area,string Relative,long Size,long Modified,string? Digest);
+public sealed record TraceFile(TraceArea Area,string Relative,long Size,long Modified,string? Digest)
+{
+    // Legacy manifests only include size and last write time.
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+    public long Created {get;init;}
+}
 public sealed record TraceKey(TraceRoot Root,string Subkey,long Written,bool Added);
 public sealed record ChangeList(TraceFile[] Files,TraceFolder[] Folders,TraceKey[] Keys)
 {
     // A per-user folder may appear only on first launch. Keep absence distinct from an observed write.
     public TraceRoot[] MissingFolders {get;init;}=[];
+    public bool? ProgramComplete {get;init;}
+    public string? PageDigest {get;init;}
 }
 
 // Only the bounded, app-specific difference is persisted. Removing the history row also forgets the list.
 public sealed record InstallChanges(int FileCount,int FolderCount,int KeyCount,bool Partial,byte[] Data)
 {
     public long RegistrationStamp {get;init;}
+    // Keep the legacy envelope. Older readers reject paged receipts by total file count.
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public byte[][]? Pages {get;init;}
 
     public bool StillRegistered(string id,IInstallProbe probe)
     {
         try {return RegistrationStamp>0 && RegistrationStamp==probe.Registration(id);}
         catch(Exception){return false;}
     }
-    const int MaxRaw=2*1024*1024;
-    const int MaxCompressed=256*1024;
+    internal const int FileLimit=100_000;
+    const int Batch=1024, MaxPage=2*1024*1024, MaxPages=256;
+    const int MaxRaw=48*1024*1024,MaxCompressed=4*1024*1024;
     static readonly StringComparer Same=StringComparer.OrdinalIgnoreCase;
+
+    static byte[] Compress(byte[] bytes)
+    {
+        using var output=new MemoryStream();
+        using(var compressor=new BrotliStream(output,CompressionLevel.Fastest,true))compressor.Write(bytes);
+        return output.ToArray();
+    }
+
+    static string Digest(IEnumerable<byte[]> pages)
+    {
+        using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach(var page in pages)hash.AppendData(page);
+        return Convert.ToHexString(hash.GetHashAndReset());
+    }
 
     public static InstallChanges Pack(ChangeList list,bool partial)
     {
-        var bytes=JsonSerializer.SerializeToUtf8Bytes(list);
-        using var output=new MemoryStream();
-        using(var compressor=new BrotliStream(output,CompressionLevel.Fastest,true))compressor.Write(bytes);
-        if(bytes.Length>MaxRaw || output.Length>MaxCompressed)
+        var pages=new List<byte[]>();
+        int raw=0,compressed=0,count=0;
+        // Bound each serialization separately. Long relative paths shrink the current page only.
+        while(count<Math.Min(list.Files.Length,FileLimit) && pages.Count<MaxPages)
         {
-            if(list.Files.Length>0)return Pack(list with {Files=list.Files.Take(list.Files.Length/2).ToArray()},true);
-            throw new InvalidDataException();
+            int length=Math.Min(Batch,Math.Min(list.Files.Length,FileLimit)-count);
+            byte[] bytes;
+            while((bytes=JsonSerializer.SerializeToUtf8Bytes(list.Files.AsSpan(count,length).ToArray())).Length>MaxPage)
+            {
+                if(length==1)throw new InvalidDataException();
+                length/=2;
+            }
+            var page=Compress(bytes);
+            if(raw+bytes.Length>MaxRaw-MaxPage || compressed+page.Length>MaxCompressed-MaxPage/2)break;
+            pages.Add(page);
+            raw+=bytes.Length;
+            compressed+=page.Length;
+            count+=length;
         }
-        return new(list.Files.Length,list.Folders.Length,list.Keys.Length,partial,output.ToArray());
+        if(count<list.Files.Length)
+        {
+            partial=true;
+            if(list.Files.Skip(count).Any(f=>f.Area==TraceArea.Program))list=list with {ProgramComplete=false};
+        }
+        var header=JsonSerializer.SerializeToUtf8Bytes(list with {Files=[],PageDigest=pages.Count>0?Digest(pages):null});
+        var data=Compress(header);
+        if(header.Length>MaxPage || data.Length+compressed>MaxCompressed)throw new InvalidDataException();
+        return new(count,list.Folders.Length,list.Keys.Length,partial,data)
+            {Pages=pages.Count==0?null:pages.ToArray()};
+    }
+
+    static T? Decode<T>(byte[] data,ref int remaining)
+    {
+        using var stream=new BrotliStream(new MemoryStream(data),CompressionMode.Decompress);
+        using var output=new MemoryStream();
+        var buffer=new byte[16384];
+        int n;
+        while((n=stream.Read(buffer))>0)
+        {
+            remaining-=n;
+            if(output.Length+n>MaxPage || remaining<0)throw new InvalidDataException();
+            output.Write(buffer,0,n);
+        }
+        return JsonSerializer.Deserialize<T>(output.GetBuffer().AsSpan(0,(int)output.Length));
     }
 
     public ChangeList? Read()
     {
         try
         {
-            if(Data is not {Length:>0 and <=MaxCompressed})return null;
-            using var stream=new BrotliStream(new MemoryStream(Data),CompressionMode.Decompress);
-            using var output=new MemoryStream();
-            var buffer=new byte[16384];
-            int n;
-            while((n=stream.Read(buffer))>0)
+            if(Data is not {Length:>0 and <=MaxCompressed} || FileCount is <0 or >FileLimit ||
+                Pages is {Length:>MaxPages} || Pages!=null && (Pages.Any(p=>p is not {Length:>0}) ||
+                Pages.Sum(p=>(long)p.Length)+Data.Length>MaxCompressed))return null;
+            int remaining=MaxRaw;
+            var list=Decode<ChangeList>(Data,ref remaining);
+            if(Pages!=null)
             {
-                if(output.Length+n>MaxRaw)return null;
-                output.Write(buffer,0,n);
+                if(list?.Files is not {Length:0} || Digest(Pages)!=list.PageDigest)return null;
+                var files=new TraceFile[FileCount];
+                int offset=0;
+                foreach(var page in Pages)
+                {
+                    var batch=Decode<TraceFile[]>(page,ref remaining);
+                    if(batch is not {Length:>0 and <=Batch} || offset+batch.Length>FileCount)return null;
+                    batch.CopyTo(files,offset);
+                    offset+=batch.Length;
+                }
+                if(offset!=FileCount)return null;
+                list=list with {Files=files};
             }
-            var list=JsonSerializer.Deserialize<ChangeList>(output.ToArray());
+            else if(list?.PageDigest!=null)return null;
             return list?.Files?.Length==FileCount && list.Folders?.Length==FolderCount && list.Keys?.Length==KeyCount &&
                 list.MissingFolders!=null && list.Files.All(f=>f?.Relative!=null) &&
                 list.Keys.All(k=>k?.Root?.Name!=null && k.Subkey!=null) && list.Folders.All(f=>f?.Root?.Name!=null) &&
@@ -85,6 +156,11 @@ public sealed record InstallChanges(int FileCount,int FolderCount,int KeyCount,b
 
     public static bool Segment(string? name)=>name is {Length:>0 and <=220} && name==name.Trim() &&
         !name.EndsWith('.') && !name.Any(c=>char.IsControl(c) || @"\/:*?""<>|%~".Contains(c));
+
+    // For enumerated files and read-only backup inputs only. These paths are never passed
+    // through shell/environment expansion or used as registry or cleanup permissions.
+    internal static bool FileSegment(string name)=>name.Length is >0 and <=255 && !name.EndsWith('.') &&
+        !name.EndsWith(' ') && !name.Any(c=>char.IsControl(c) || @"\/:*?""<>|".Contains(c));
 
     static readonly string[] Shared=["Microsoft","Windows","Classes","Policies","WOW6432Node","RegisteredApplications",
         "Clients","Software","System","Temp","Packages","Programs","Common","Common Files","Applications","AppData",
@@ -153,6 +229,7 @@ public sealed record InstallChanges(int FileCount,int FolderCount,int KeyCount,b
                 !file.Relative.Split(Path.DirectorySeparatorChar).All(Segment))return false;
             var item=new FileInfo(Path.Combine(target,file.Relative));
             return InstallTicket.IsDirectPath(item.DirectoryName!) && item.Exists && item.Length==file.Size &&
+                (file.Created==0 || item.CreationTimeUtc.Ticks==file.Created) &&
                 item.LastWriteTimeUtc.Ticks==file.Modified && Fingerprint(item)==file.Digest;
         }
         catch(Exception){return false;}

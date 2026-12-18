@@ -16,10 +16,17 @@ public static class CacheSafety
 {
     static readonly Regex Block=new(@"^(?:data_[0-3]|f_[0-9a-f]{6,8}|[0-9a-f]{16}_[0-2s])\z",
         RegexOptions.CultureInvariant|RegexOptions.IgnoreCase);
-    static bool KnownDirectory(string relative)=>relative is "Cache_Data" or "No_Vary_Search" or "js" or "wasm" or
-        "index-dir" or "Cache_Data/index-dir" or "js/index-dir" or "wasm/index-dir";
-    static bool Generated(string folder,string name)
+    static readonly Regex Preload=new(@"^[0-9a-fA-F]{64}-[0-9a-fA-F]{64}\.cache\z",RegexOptions.CultureInvariant);
+    static readonly Regex Revision=new(@"^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})(?:/chrome(?:/(?:js|wasm)(?:/index-dir)?)?)?\z",
+        RegexOptions.CultureInvariant);
+    static bool Extended(string kind,string relative)=>
+        kind=="Code Cache" && relative=="electron-preload" || kind=="CachedData" && Revision.IsMatch(relative);
+    static bool KnownDirectory(string kind,string relative)=>relative is "Cache_Data" or "No_Vary_Search" or "js" or "wasm" or
+        "index-dir" or "Cache_Data/index-dir" or "js/index-dir" or "wasm/index-dir" || Extended(kind,relative);
+    static bool Generated(string kind,string folder,string name)
     {
+        if(folder=="electron-preload")return kind=="Code Cache" && Preload.IsMatch(name);
+        if(kind=="CachedData" && Revision.IsMatch(folder) && !folder.Contains("/chrome/",StringComparison.Ordinal))return false;
         if(folder=="No_Vary_Search")return name is "journal.baj" or "snapshot.baf";
         if(folder.EndsWith("index-dir",StringComparison.Ordinal))return name=="the-real-index";
         return name=="index" || Block.IsMatch(name);
@@ -32,7 +39,8 @@ public static class CacheSafety
     {
         var parent=Path.GetRelativePath(root,file.DirectoryName!).Replace('\\','/');
         if(parent==".")parent="";
-        return (parent=="" || KnownDirectory(parent)) && Generated(parent,file.Name) ? Metadata(parent,file) : null;
+        var kind=Path.GetFileName(root);
+        return (parent=="" || KnownDirectory(kind,parent)) && Generated(kind,parent,file.Name) ? Metadata(parent,file) : null;
     }
 
     internal static string Fingerprint(List<string> lines)
@@ -46,7 +54,8 @@ public static class CacheSafety
         CacheInspection Protect(string reason)=>new(null,0,[],[],reason);
         try
         {
-            if(!ResidueProfile.CacheNames.Contains(Path.GetFileName(path)) || !InstallTicket.IsDirectPath(path))
+            var kind=Path.GetFileName(path);
+            if(!ResidueProfile.CacheNames.Contains(kind) || !InstallTicket.IsDirectPath(path))
                 return Protect("目录身份不明，已保留");
             var pending=new Queue<string>();
             var files=new List<string>();
@@ -76,15 +85,18 @@ public static class CacheSafety
                         return Protect("含链接或离线项目，已保留");
                     if(item is DirectoryInfo)
                     {
-                        if(!KnownDirectory(Path.GetRelativePath(path,item.FullName).Replace('\\','/')))
+                        var relative=Path.GetRelativePath(path,item.FullName).Replace('\\','/');
+                        if(!KnownDirectory(kind,relative))
                             return Protect("含未知子目录，可能存有个人资料");
+                        if(Extended(kind,relative) && sample?.GeneratedStamp==null)
+                            return Protect("需要匹配的运行采样才能清理这类缓存");
                         pending.Enqueue(item.FullName);
                         continue;
                     }
                     var file=(FileInfo)item;
                     string line=Metadata(parent,file);
                     metadata.Add(line);
-                    if(!Generated(parent,item.Name))
+                    if(!Generated(kind,parent,item.Name))
                     {
                         if(sample?.GeneratedStamp==null)return Protect("含文档或无法识别的文件，已保护整个目录");
                         retained++;
@@ -92,8 +104,8 @@ public static class CacheSafety
                     }
                     generated.Add(line);
                     if(item.Name=="index")indexed.Add(parent);
-                    else if(item.Name=="the-real-index")blocks.Add(Path.GetDirectoryName(parent)??"");
-                    else if(parent!="No_Vary_Search")blocks.Add(parent);
+                    else if(item.Name=="the-real-index")blocks.Add(parent=="index-dir"?"":parent[..^"/index-dir".Length]);
+                    else if(parent is not ("No_Vary_Search" or "electron-preload"))blocks.Add(parent);
                     files.Add(file.FullName);
                     bytes=checked(bytes+file.Length);
                 }

@@ -1,7 +1,10 @@
 namespace AppIsle.Core;
 
-// Only retain names whose open command pointed to the exact registered desktop program.
-public sealed record AppAssociation(string Name,string? ProgramId);
+// Never retain the shell command or its arguments.
+public sealed record AppAssociation(string Name,string? ProgramId)
+{
+    public string? ProtocolStamp {get;init;}
+}
 
 // Receipts describe completed operations, not observed folders or private file names.
 public sealed record CleanupReceipt(string App,DateTimeOffset When,int Completed,int Attempted,long Bytes,int RegistryBackups);
@@ -19,7 +22,7 @@ public sealed record RemovalReview(Installation App,string[] Keys,string? Target
         if(Scope==ProtectionScope.Partial)return "卸载前有位置无法读取，部分资料可能未被检查。";
         if(StaleChanges || InstallId!=null && record?.Changes?.Read()==null)return "安装清单已失效，无法完整核对原安装内容。";
         if(Scope!=ProtectionScope.Compared || record?.Changes is not {Partial:false})
-            return "缺少完整安装清单，仅核对已知位置与可识别的文件。";
+            return "部分安装变更无法核对，未确认归属的项目将保留。";
         return null;
     }
     public long CacheStamp {get;init;}

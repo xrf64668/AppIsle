@@ -228,7 +228,8 @@ public sealed partial class MainWindow
         body.Children.Add(Text(record.Name+"  ·  "+record.Version,16,true));
         var description=Text($"{changes.FileCount} 个文件   ·   {changes.FolderCount} 个数据目录   ·   {changes.KeyCount} 个注册表项",13,false,Blue);
         body.Children.Add(description);
-        if(changes.Partial)body.Children.Add(Text("仅记录了部分变更。个别位置无法访问或已达到扫描上限。",13,false,Muted));
+        if(changes.Partial)body.Children.Add(Text(data.ProgramComplete==true?
+            "安装目录已完整记录，部分其他变更未能核对。":"仅记录了部分变更。卸载时将单独列出来源待核对的文件。",13,false,Muted));
         var search=new TextBox{PlaceholderText="搜索文件、目录或注册表路径",MaxLength=240};
         AutomationProperties.SetName(search,"搜索安装变更");
         body.Children.Add(search);
@@ -247,7 +248,8 @@ public sealed partial class MainWindow
         next=IconButton("\uE72A","下一页",()=>{page++;Refresh();});
         void Refresh()
         {
-            var matches=entries.Where(r=>r.Item2.Contains(search.Text.Trim(),StringComparison.OrdinalIgnoreCase)).ToArray();
+            var query=search.Text.Trim();
+            var matches=entries.Where(r=>r.Item2.Contains(query,StringComparison.OrdinalIgnoreCase)).ToArray();
             const int size=20;
             rows.Children.Clear();
             foreach(var (label,path) in matches.Skip(page*size).Take(size))

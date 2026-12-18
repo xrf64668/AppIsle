@@ -19,21 +19,35 @@ public sealed partial class MainWindow
     async Task<ContentDialogResult> ReviewPersonalFiles(string name,ProtectionPlan plan)
     {
         var body=new StackPanel{Spacing=12};
-        body.Children.Add(RemovalCard("\uE8B7",$"{plan.Files.Count} 个可能的个人文件  ·  {Installation.FormatSize(plan.Bytes)}",
-            $"{name} 的卸载程序可能移除整个安装目录。建议先把这些文件复制到其他位置。"));
+        int uncertain=plan.UncertainCount;
+        body.Children.Add(RemovalCard("\uE8B7",$"{plan.Files.Count} 个待保护文件  ·  {Installation.FormatSize(plan.Bytes)}",
+            $"{name} 的卸载程序可能移除整个安装目录。备份会复制列表中的全部文件，包括未知格式。"));
         var root=Text(plan.Root!,13,false,Muted);
         root.IsTextSelectionEnabled=true;
         body.Children.Add(root);
-        body.Children.Add(new ListView
+        var files=new ListView
         {
-            ItemsSource=plan.Files.Select(f=>f.Relative).ToArray(),SelectionMode=ListViewSelectionMode.None,
-            IsItemClickEnabled=false,MaxHeight=180
-        });
+            SelectionMode=ListViewSelectionMode.None,IsItemClickEnabled=false,MaxHeight=168
+        };
+        if(uncertain>0)
+        {
+            var filters=new ComboBox{HorizontalAlignment=HorizontalAlignment.Stretch};
+            filters.Items.Add($"全部文件  ·  {plan.Files.Count}");
+            filters.Items.Add($"新增或改动  ·  {plan.Files.Count-uncertain}");
+            filters.Items.Add($"来源待核对  ·  {uncertain}");
+            filters.SelectionChanged+=(_,_)=>files.ItemsSource=plan.Files
+                .Where(f=>filters.SelectedIndex==0 || f.Uncertain==(filters.SelectedIndex==2))
+                .Select(f=>f.Relative).ToArray();
+            filters.SelectedIndex=0;
+            body.Children.Add(filters);
+        }
+        else files.ItemsSource=plan.Files.Select(f=>f.Relative).ToArray();
+        body.Children.Add(files);
         body.Children.Add(Text(plan.Partial?"部分位置无法检查。备份只包含列出的文件，请另行核对其他资料。":
-            plan.CommonFilesOnly?"没有完整安装清单，仅识别常见资料格式。请另行核对未列出的文件。":
+            plan.IncompleteBaseline?"安装清单不完整，待核对文件可能包含软件自带资源。筛选仅用于查看，备份仍包含全部文件。":
             "保留原文件及目录结构，逐份校验 SHA-256。请先关闭应用，避免备份期间内容变化。",13,false,Muted));
         return await new ContentDialog{XamlRoot=Root.XamlRoot,RequestedTheme=Root.RequestedTheme,
-            Title="卸载前保护文件",Content=body,PrimaryButtonText="选择备份位置",SecondaryButtonText="跳过备份",
+            Title="卸载前保护文件",Content=new ScrollViewer{Content=body,MaxHeight=440},PrimaryButtonText="选择备份位置",SecondaryButtonText="跳过备份",
             CloseButtonText="取消",DefaultButton=ContentDialogButton.Primary}.ShowAsync();
     }
 
@@ -58,7 +72,9 @@ public sealed partial class MainWindow
         if(desktop)
         {
             var entries=model.Apps.ToArray();
-            plan=await Task.Run(()=>RemovalProtection.Inspect(app,entries,tracked));
+            Notify("正在核对安装目录与个人文件…");
+            try {plan=await Task.Run(()=>RemovalProtection.Inspect(app,entries,tracked));}
+            finally {Notice.IsOpen=false;}
             while(plan.Root==null && AppOrigins.Detect(app)==AppOrigin.Personal &&
                 RemovalProtection.ExpectedProgram(app) is { } file)
             {
@@ -95,11 +111,11 @@ public sealed partial class MainWindow
         else if(skipped)body.Children.Add(RemovalCard("\uE7BA","仍有文件未备份","卸载程序可能同时删除这些文件。取消后可以重新选择备份位置。"));
         else if(!desktop)body.Children.Add(RemovalCard("\uE72E","Windows 应用包","卸载可能重置本地数据，请先在应用内导出重要资料。"));
         else if(plan?.Root==null)body.Children.Add(RemovalCard("\uE7BA","无法确认独立安装目录","未扫描共享或无法确认的目录，请手动检查个人文件。"));
-        else if(plan.Partial || plan.CommonFilesOnly)
+        else if(plan.Partial || plan.IncompleteBaseline)
             body.Children.Add(RemovalCard("\uE7BA","检查范围有限",plan.Root));
         else body.Children.Add(RemovalCard("\uE8B7","已对照安装清单","检查范围内未发现新增或改动的个人文件。"+Environment.NewLine+plan.Root));
         if(plan is {Partial:true,Root:not null})body.Children.Add(Text("有些位置未能检查，请先核对其他资料。",13,true));
-        else if(plan?.CommonFilesOnly==true)body.Children.Add(Text("仅识别了常见资料格式，请核对其他文件。",13,true));
+        else if(plan?.IncompleteBaseline==true)body.Children.Add(Text("缺少完整安装清单，请核对安装目录中的其他资料。",13,true));
         if(plan?.Root is { } directory)
             body.Children.Add(ButtonOf("查看安装目录",()=>_ = ShowLocalFolder(directory),flat:true));
         if(tracked?.Changes is { } changes)
@@ -109,7 +125,7 @@ public sealed partial class MainWindow
         body.Children.Add(unpin);
         var dialog=new ContentDialog{Title="前往卸载设置？",Content=new ScrollViewer{Content=body,MaxHeight=420},
             XamlRoot=Root.XamlRoot,RequestedTheme=Root.RequestedTheme,PrimaryButtonText="打开系统设置",CloseButtonText="取消"};
-        if(skipped || plan?.Partial==true || plan?.CommonFilesOnly==true)
+        if(skipped || plan?.Partial==true || plan?.IncompleteBaseline==true)
         {
             var consent=new CheckBox{Content="我已核对个人文件，了解卸载可能移除未备份的资料"};
             dialog.IsPrimaryButtonEnabled=false;

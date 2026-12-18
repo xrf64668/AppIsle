@@ -704,6 +704,22 @@ public sealed partial class MainWindow
             Notice.IsOpen=false;
             await Capture("updates-empty");
             var demoUpdate=new SoftwareUpdate("Visual Studio Code","Microsoft.VisualStudioCode","1.94.1","1.95.0");
+            UpdateProcess[] runningDemo=[new(12,34,@"D:\Demo\Editor.exe",null),new(13,35,@"D:\Demo\Editor.exe",null)];
+            var normalExit=AskForExit(demoUpdate,runningDemo,false);
+            await Task.Delay(450);
+            var normalPopup=VisualTreeHelper.GetOpenPopupsForXamlRoot(Root.XamlRoot).First(p=>p.Child!=null);
+            await Capture("update-exit",normalPopup.Child);
+            await SubmitDialog(normalExit);
+            if(await normalExit!=ExitChoice.RequestClose)throw new InvalidOperationException("Expected a graceful exit request");
+            var forceExit=AskForExit(demoUpdate,runningDemo,true);
+            await Task.Delay(450);
+            var forcePopup=VisualTreeHelper.GetOpenPopupsForXamlRoot(Root.XamlRoot).First(p=>p.Child!=null);
+            var forceChoice=FindChoices(forcePopup.Child).Single();
+            if(forceChoice.IsChecked!=false)throw new InvalidOperationException("Unexpected force consent");
+            await Capture("update-force",forcePopup.Child);
+            ((IToggleProvider)new CheckBoxAutomationPeer(forceChoice).GetPattern(PatternInterface.Toggle)).Toggle();
+            await ClickDialog(forceExit,"SecondaryButton");
+            if(await forceExit!=ExitChoice.Force)throw new InvalidOperationException("Force choice unavailable after consent");
             updateList=new([demoUpdate,new("7-Zip","7zip.7zip","24.08","24.09"),
                 new("Git","Git.Git","2.47.0","2.48.0"),new("VLC media player","VideoLAN.VLC","3.0.20","3.0.21")],0);
             checkedAt=DateTime.Now;

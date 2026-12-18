@@ -82,7 +82,73 @@ public sealed partial class MainWindow
             await RunUpgradeQueue(items,SimulateUpgrade);
             return;
         }
-        await RunUpgradeQueue(items,OnlineCatalog.Upgrade);
+        await RunUpgradeQueue(items,UpgradeOne);
+    }
+
+    async Task<ExitChoice> AskForExit(SoftwareUpdate item,UpdateProcess[] running,bool retry)
+    {
+        if(desktopClosed || !AppWindow.IsVisible)return ExitChoice.Cancel;
+        var body=new StackPanel{Spacing=12};
+        var groups=running.GroupBy(p=>Path.GetFileName(p.Image),StringComparer.OrdinalIgnoreCase)
+            .Select(g=>g.Key+" × "+g.Count());
+        body.Children.Add(RemovalCard(retry?"\uE7BA":"\uE7F4",$"{item.Name}  ·  {running.Length} 个进程",
+            string.Join("　",groups)));
+        body.Children.Add(Text(retry?
+            "强制关闭会立即结束上面的进程，正在执行的任务会中断，未保存的内容可能丢失。建议从托盘退出后复查。":
+            "请先保存工作。归屿会请求应用正常退出，确认退出后再更新。若应用仍在运行，会再次询问。",14));
+        body.Children.Add(Text($"{item.Installed}  →  {item.Available}  ·  WinGet 社区源",13,false,Muted));
+        var dialog=new ContentDialog{Title=retry?"应用仍在运行":"更新前需要退出应用",
+            Content=new ScrollViewer{Content=body,MaxHeight=320},XamlRoot=Root.XamlRoot,RequestedTheme=Root.RequestedTheme,
+            PrimaryButtonText=retry?"已退出，复查":"关闭并更新",SecondaryButtonText=retry?"强制关闭并更新":"已自行退出",
+            CloseButtonText="本次跳过",DefaultButton=ContentDialogButton.Close};
+        if(retry)
+        {
+            var consent=new CheckBox{Content="我已保存工作，允许强制关闭上述进程"};
+            dialog.IsSecondaryButtonEnabled=false;
+            consent.Checked+=(_,_)=>dialog.IsSecondaryButtonEnabled=true;
+            consent.Unchecked+=(_,_)=>dialog.IsSecondaryButtonEnabled=false;
+            body.Children.Add(consent);
+        }
+        var answer=await dialog.ShowAsync();
+        if(desktopClosed || !AppWindow.IsVisible)return ExitChoice.Cancel;
+        return answer switch
+        {
+            ContentDialogResult.Primary=>retry?ExitChoice.Recheck:ExitChoice.RequestClose,
+            ContentDialogResult.Secondary=>retry?ExitChoice.Force:ExitChoice.Recheck,
+            _=>ExitChoice.Cancel
+        };
+    }
+
+    async Task<UpgradeResult> UpgradeOne(SoftwareUpdate item,CancellationToken token)
+    {
+        void Phase(string phase)
+        {
+            queueLabel=phase+"  ·  "+item.Name;
+            if(CurrentPage==UpdatesPage)RenderContent(false);else UpdateTaskBanner();
+        }
+        Phase("正在核对更新与运行状态");
+        if(await OnlineCatalog.RecheckUpgrade(item,token)==null)return new(true,"已核对到目标版本，无需再次安装。");
+        var identity=await OnlineCatalog.LocalUpdateIdentity(item,token);
+        var target=identity?.Resolve(model.Apps);
+        Task<UpdateProcess[]> Inspect(CancellationToken ct)=>target==null?
+            Task.FromResult(Array.Empty<UpdateProcess>()):UpdateProcesses.Running(target,ct);
+        if(target!=null)
+        {
+            var stopped=await UpdateExit.Prepare(Inspect,
+                (processes,retry)=>AskForExit(item,processes,retry),
+                (processes,force,ct)=>
+                {
+                    Phase(force?"正在等待进程结束":"正在等待应用退出");
+                    return UpdateProcesses.Close(target,processes,force,ct);
+                },token);
+            if(stopped!=null)return stopped;
+        }
+        else if(desktopClosed || !AppWindow.IsVisible || !await Confirm($"已退出 {item.Name}？",
+            "无法唯一核对该应用的进程。归屿不会尝试关闭它。请先保存工作并从托盘退出应用，再继续更新。","已退出，继续"))
+            return new(false,"本次已跳过，没有启动安装器。",UpgradeState.Skipped);
+        token.ThrowIfCancellationRequested();
+        Phase("正在更新并核对版本");
+        return await OnlineCatalog.Upgrade(item,token,async ct=>(await Inspect(ct)).Length>0);
     }
 
     async Task RunUpgradeQueue(List<SoftwareUpdate> items,Func<SoftwareUpdate,CancellationToken,Task<UpgradeResult>> upgrade)
@@ -224,7 +290,7 @@ public sealed partial class MainWindow
             var content=Leading(UpdateIcon(item,40),lines);
             FrameworkElement body=content;
             if(upgrading==item.Id || result!=null || showSkipped)
-                body=Pair(content,Tag(upgrading==item.Id?"更新中":showSkipped?"已跳过":result!.Verified?"已核对":"需查看",true));
+                body=Pair(content,Tag(upgrading==item.Id?"更新中":showSkipped?"已跳过":result!.Badge,true));
             var detailsButton=ButtonOf(body,()=>{updateFocus=item.Id;RenderContent(false);},item.Name+" · 查看版本",flat:true);
             detailsButton.HorizontalAlignment=detailsButton.HorizontalContentAlignment=Stretch;
             detailsButton.Padding=new(4,10,8,10);
@@ -273,7 +339,9 @@ public sealed partial class MainWindow
         title.TextAlignment=TextAlignment.Center;
         Panel.Children.Add(title);
         Panel.Children.Add(Rule());
-        Panel.Children.Add(Text(item.Id,13,false,Muted));
+        var packageId=Text(item.Id,13,false,Muted);
+        packageId.IsTextSelectionEnabled=true;
+        Panel.Children.Add(packageId);
         var result=upgradeResults.GetValueOrDefault(item.Id);
         void VersionRow(string label,string value,bool accent)
         {
@@ -285,14 +353,17 @@ public sealed partial class MainWindow
         }
         VersionRow(result?.Verified==true?"更新前":"本机版本",item.Installed,false);
         VersionRow(result?.Verified==true?"已核对":"可用版本",item.Available,true);
-        if(result!=null)Panel.Children.Add(Text(result.Message,13,true,result.Verified?Blue:Muted));
+        Panel.Children.Add(Text("更新依据 · WinGet 社区源",13,true));
+        Panel.Children.Add(Text("WinGet 将此包标为可升级。归屿按包 ID 核对本机登记版本，读到目标版本后才显示「已核对」。",13,false,Muted));
+        if(result!=null)Panel.Children.Add(RemovalCard(result.Verified?"\uE73E":"\uE946",result.Badge,result.Message));
         if(result?.Verified!=true)
         {
             if(!showSkipped)
             {
-                var update=PrimaryAction(upgrading==item.Id?"正在更新":"更新此软件",()=>_=StartUpgrades([item]),"\uE896");
+                var update=PrimaryAction(upgrading==item.Id?"正在更新":result==null?"更新此软件":"重新尝试更新",()=>_=StartUpgrades([item]),"\uE896");
                 update.IsEnabled=enabled;
                 Panel.Children.Add(update);
+                if(enabled && result!=null)DetailAction("\uE72C","重新检查版本",()=>_=RefreshUpdates());
             }
             if(enabled)DetailAction("\uE711",showSkipped?"恢复此版本":"跳过此版本",()=>SkipUpdate(item));
         }

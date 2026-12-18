@@ -135,6 +135,7 @@ Check(DesktopLaunch.MenuCommand("a b.exe")=="\"a b.exe\" --inspect \"%1\"" &&
 const string updatesHeader="Name                 Id              Version   Available\n------------------------------------------------------\n";
 var update=OnlineCatalog.ReadUpdates(updatesHeader+"编辑器 示例  Demo.Editor.4   2.0.0   2.1.0\n1 upgrade available.\n");
 var editor=update.Items.Single();
+UpdateChecks.Run(Check).GetAwaiter().GetResult();
 Check(editor==new SoftwareUpdate("编辑器 示例","Demo.Editor.4","2.0.0","2.1.0") && update.Excluded==0,"localizable upgrade row");
 Check(OnlineCatalog.ReadUpdates("No installed package found matching input criteria.").Items.Count==0,"empty update results");
 Check(OnlineCatalog.ReadUpdates(updatesHeader+"Sample Sample.ID 1 2 winget\n1 upgrades available.\nPinned Demo.Pin 1 2").Items.Single().Id=="Sample.ID","ignore pinned section");

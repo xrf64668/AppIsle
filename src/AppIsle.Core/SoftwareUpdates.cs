@@ -8,7 +8,14 @@ public sealed record SoftwareUpdate(string Name,string Id,string Installed,strin
 }
 
 public sealed record UpdateList(List<SoftwareUpdate> Items,int Excluded);
-public sealed record UpgradeResult(bool Verified,string Message);
+public enum UpgradeState { Review, Running, Pending, Skipped }
+public sealed record UpgradeResult(bool Verified,string Message,UpgradeState State=UpgradeState.Review)
+{
+    public string Badge=>Verified?"已核对":State switch
+    {
+        UpgradeState.Running=>"请先退出",UpgradeState.Pending=>"待核对",UpgradeState.Skipped=>"本次跳过",_=>"需查看"
+    };
+}
 
 public static partial class OnlineCatalog
 {
@@ -30,8 +37,26 @@ public static partial class OnlineCatalog
             !s.StartsWith("The following ",StringComparison.Ordinal) && !s.StartsWith("Name ",StringComparison.Ordinal)).ToArray();
     }
 
+    // WinGet understands publisher-specific formats. For purely numeric versions also
+    // reject downgrades and equivalent forms such as 2.0 and 2.0.0.
+    static bool Newer(string installed,string available)
+    {
+        if(installed.Equals(available,StringComparison.OrdinalIgnoreCase))return false;
+        var old=installed.Split('.');
+        var next=available.Split('.');
+        if(old.Concat(next).Any(p=>p.Length==0 || !p.All(char.IsAsciiDigit)))return true;
+        for(int i=0;i<Math.Max(old.Length,next.Length);i++)
+        {
+            var a=old.ElementAtOrDefault(i)?.TrimStart('0')??"";
+            var b=next.ElementAtOrDefault(i)?.TrimStart('0')??"";
+            if(a.Length!=b.Length)return b.Length>a.Length;
+            if(a!=b)return string.CompareOrdinal(b,a)>0;
+        }
+        return false;
+    }
+
     static bool ValidUpdate(SoftwareUpdate item)=>IsId(item.Id) && ValidVersion(item.Installed) &&
-        ValidVersion(item.Available) && item.Installed!=item.Available && item.Name.Length is >0 and <=240 &&
+        ValidVersion(item.Available) && Newer(item.Installed,item.Available) && item.Name.Length is >0 and <=240 &&
         !item.Name.Any(char.IsControl) && !item.Name.Contains('…') && !item.Name.EndsWith("...",StringComparison.Ordinal);
 
     public static UpdateList ReadUpdates(string output)
@@ -51,13 +76,15 @@ public static partial class OnlineCatalog
         return new(items,total-items.Count);
     }
 
-    public static bool VerifyVersion(SoftwareUpdate item,string output)
+    public static string? InstalledVersion(SoftwareUpdate item,string output)
     {
         var rows=Table(output,false);
-        if(!ValidUpdate(item) || rows.Length!=1 || rows[0].Length>600)return false;
+        if(!ValidUpdate(item) || rows.Length!=1 || rows[0].Length>600)return null;
         var match=Regex.Match(rows[0],@"^.+? +"+Regex.Escape(item.Id)+@" +(\S+)(?: +\S+)?(?: +winget)?$");
-        return match.Success && match.Groups[1].Value==item.Available;
+        return match.Success && ValidVersion(match.Groups[1].Value)?match.Groups[1].Value:null;
     }
+
+    public static bool VerifyVersion(SoftwareUpdate item,string output)=>InstalledVersion(item,output)==item.Available;
 
     static async Task<UpdateList> ListAvailable(string? id,CancellationToken token)
     {
@@ -80,27 +107,66 @@ public static partial class OnlineCatalog
             "--silent","--skip-dependencies"];
     }
 
-    public static async Task<string[]> RecheckUpgrade(SoftwareUpdate requested,CancellationToken token)
+    public static async Task<string[]?> RecheckUpgrade(SoftwareUpdate requested,CancellationToken token)
     {
         if(!ValidUpdate(requested))throw new ArgumentException("软件标识或版本无效。");
         var fresh=await ListAvailable(requested.Id,token).ConfigureAwait(false);
+        if(fresh.Items.Count==0 && await ReadInstalled(requested,token).ConfigureAwait(false)==requested.Available)
+            return null;
         return UpgradeArguments(requested,fresh);
     }
 
-    public static async Task<UpgradeResult> Upgrade(SoftwareUpdate requested,CancellationToken token)
+    public static async Task<UpdateIdentity?> LocalUpdateIdentity(SoftwareUpdate item,CancellationToken token)
     {
+        if(!ValidUpdate(item))throw new ArgumentException("软件标识或版本无效。");
+        await CheckSource(token).ConfigureAwait(false);
+        var result=await Command(["list","--id",item.Id,"--exact","--source","winget","--details"],token)
+            .ConfigureAwait(false);
+        return result.Code==0?UpdateIdentity.Parse(item,Clean(result.Output)):null;
+    }
+
+    static async Task<string?> ReadInstalled(SoftwareUpdate requested,CancellationToken token)
+    {
+        try
+        {
+            var check=await Command(["list","--id",requested.Id,"--exact","--source","winget"],token)
+                .ConfigureAwait(false);
+            return check.Code==0?InstalledVersion(requested,check.Output):null;
+        }
+        catch(Exception ex) when(ex is IOException or InvalidOperationException or TimeoutException or InvalidDataException)
+        {return null;}
+    }
+
+    public static UpgradeResult Outcome(SoftwareUpdate item,int code,string? observed,bool running)
+    {
+        if(observed==item.Available)return new(true,$"已核对本机版本 {observed}。");
+        if(code==unchecked((int)0x80073D02))
+            return new(false,"Windows 提示文件正在使用中（0x80073D02）。请保存工作，完全退出应用后重试。",UpgradeState.Running);
+        if(code!=0)return new(false,$"WinGet 返回 0x{code:X8}，请检查权限、许可或软件占用情况。");
+        if(running)return new(false,$"{item.Name} 仍在运行。请保存工作并完全退出，再重新检查版本。",UpgradeState.Running);
+        if(observed==null)return new(false,"WinGet 已结束，暂时无法读取本机版本。请先重新检查，无需重复安装。",UpgradeState.Pending);
+        return new(false,$"WinGet 已结束，本机仍登记为 {observed}，尚未确认 {item.Available} 生效。请退出应用后重新检查。",UpgradeState.Pending);
+    }
+
+    public static async Task<UpgradeResult> Upgrade(SoftwareUpdate requested,CancellationToken token,
+        Func<CancellationToken,Task<bool>> running)
+    {
+        // A staged package can register as soon as the user closes the app. Do not reinstall it.
         var args=await RecheckUpgrade(requested,token).ConfigureAwait(false);
+        if(args==null)return new(true,"退出后已核对到目标版本，无需再次安装。");
+        if(await running(token).ConfigureAwait(false))
+            return new(false,"应用又在运行，已暂停此项。请退出应用后重试。",UpgradeState.Running);
         // Once the installer starts, stopping the queue must not interrupt it or the read-back.
         token.ThrowIfCancellationRequested();
         var run=await Command(args,CancellationToken.None,installing:true).ConfigureAwait(false);
-        if(run.Code!=0)return new(false,$"WinGet 返回 0x{run.Code:X8}，请检查权限、许可或软件占用情况。");
-        try
+        string? observed=null;
+        foreach(int delay in new[]{0,1200,3000})
         {
-            var check=await Command(["list","--id",requested.Id,"--exact","--source","winget"],CancellationToken.None)
-                .ConfigureAwait(false);
-            if(check.Code==0 && VerifyVersion(requested,check.Output))return new(true,"已核对新版本");
+            if(delay>0)await Task.Delay(delay).ConfigureAwait(false);
+            observed=await ReadInstalled(requested,CancellationToken.None).ConfigureAwait(false);
+            if(observed==requested.Available || run.Code!=0 || observed==null)break;
         }
-        catch(Exception ex) when(ex is IOException or InvalidOperationException or TimeoutException or InvalidDataException){ }
-        return new(false,"安装器已结束，暂未核对到目标版本。请稍后重新检查。");
+        bool reopened=observed!=requested.Available && run.Code==0 && await running(CancellationToken.None).ConfigureAwait(false);
+        return Outcome(requested,run.Code,observed,reopened);
     }
 }

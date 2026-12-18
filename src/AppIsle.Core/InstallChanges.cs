@@ -75,7 +75,8 @@ public sealed record InstallChanges(int FileCount,int FolderCount,int KeyCount,b
             !Same.Equals(latest.RegisteredName,app.Name) || !Same.Equals(latest.Version,app.Version) ||
             !Same.Equals(latest.Publisher,app.Publisher) || latest.Registered!=app.Installed)return null;
         var location=app.Location;
-        if(location==null && app.Icon!=null)location=Path.GetDirectoryName(app.Icon);
+        if(location==null && app.Icon is { } icon && icon.EndsWith(".exe",StringComparison.OrdinalIgnoreCase) &&
+            !Path.GetFileName(icon).StartsWith("unins",StringComparison.OrdinalIgnoreCase))location=Path.GetDirectoryName(icon);
         if(location!=null && InstallerCatalog.Find(latest.ProductId) is { } recipe &&
             Same.Equals(Path.GetFileName(location),recipe.Executable))location=Path.GetDirectoryName(location);
         return location!=null && Same.Equals(Path.TrimEndingDirectorySeparator(location),
@@ -89,6 +90,11 @@ public sealed record InstallChanges(int FileCount,int FolderCount,int KeyCount,b
         "Clients","Software","System","Temp","Packages","Programs","Common","Common Files","Applications","AppData",
         "ProgramData","Cache","Data","Google","Mozilla","Apple","Adobe","Intel","NVIDIA","AMD","Valve","Tencent","GitHub"];
 
+    public static bool ProductSegment(string name)=>Segment(name) && name.Length is >=3 and <=100 &&
+        name.Any(char.IsLetter) && !Shared.Contains(name,Same);
+
+    internal static string Compact(string name)=>new(name.Where(char.IsLetterOrDigit).ToArray());
+
     public static IEnumerable<string> Names(InstallRecord job)
     {
         string? id=job.PackageId??(Catalog.ById(job.ProductId) is { } p?OnlineInstall.Id(p):null);
@@ -97,7 +103,7 @@ public sealed record InstallChanges(int FileCount,int FolderCount,int KeyCount,b
         string? package=id?.Split('.').ElementAtOrDefault(1);
         foreach(var name in new[]{job.Name,job.PackageName,alias,package}.OfType<string>().Distinct(Same))
         {
-            if(!Segment(name) || name.Length is <3 or >100 || !name.Any(char.IsLetter) || Shared.Contains(name,Same))continue;
+            if(!ProductSegment(name))continue;
             yield return name;
             foreach(string company in new[]{vendor,job.Publisher}.OfType<string>().Distinct(Same))
                 if(Segment(company) && company.Length is >=2 and <=100 && !Same.Equals(company,name) &&
@@ -115,8 +121,9 @@ public sealed record InstallChanges(int FileCount,int FolderCount,int KeyCount,b
         if(!Same.Equals(leaf,job.Name) && !Same.Equals(leaf,job.PackageName))return false;
         if(parts.Length==2 && (job.Publisher==null || !job.Publisher.StartsWith(parts[0],StringComparison.OrdinalIgnoreCase) ||
             job.Publisher.Length>parts[0].Length && char.IsLetterOrDigit(job.Publisher[parts[0].Length])))return false;
-        return !current.Any(e=>e.Name.StartsWith(leaf,StringComparison.OrdinalIgnoreCase) ||
-            e.Install?.Name.StartsWith(leaf,StringComparison.OrdinalIgnoreCase)==true ||
+        var compact=Compact(leaf);
+        return !current.Any(e=>Compact(e.Name).StartsWith(compact,StringComparison.OrdinalIgnoreCase) ||
+            e.Install!=null && Compact(e.Install.Name).StartsWith(compact,StringComparison.OrdinalIgnoreCase) ||
             Same.Equals(e.Install?.Publisher,job.Publisher));
     }
 

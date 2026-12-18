@@ -43,10 +43,11 @@ public sealed partial class MainWindow
         });
         done.IsEnabled=!removalBusy;
         var label=Text("",14,true,Blue);
+        bool limited=review.CoverageWarning(review.Tracked(State.InstallHistory))!=null;
         refreshRemoval=()=>
         {
             var status=removalBusy?"正在处理…":!review.Reviewed?"等待卸载":
-                removalPhase??(latestPass==null?"待复查":$"已复查 {latestPass.Items.Count} 项 · 新发现 {latestPass.Added} 项");
+                removalPhase??(latestPass==null?"待复查":limited?"检查范围有限":$"已复查 {latestPass.Items.Count} 项 · 新发现 {latestPass.Added} 项");
             label.Text=status+"  ·  "+review.App.Name;
             check.IsEnabled=!removalBusy && removalPhase==null;
             check.Content=!review.Reviewed?"核对卸载":removalPhase!=null?"正在扫描":latestPass==null?"重新扫描":"查看结果";
@@ -55,21 +56,26 @@ public sealed partial class MainWindow
         Bar.Children.Add(Pair(TrimLine(label),Row(check,done)));
     }
 
-    async Task<List<Residue>?> ReviewResidue(string name,List<Residue> items,InstallChanges? changes=null,RemovalPass? pass=null)
+    async Task<List<Residue>?> ReviewResidue(string name,List<Residue> items,InstallChanges? changes=null,RemovalPass? pass=null,
+        string? warning=null)
     {
         var body=new StackPanel{Spacing=10};
         var chosen=new List<Residue>();
         var eligible=items.Where(i=>i.Kind!=ResidueKind.Review).ToList();
         long bytes=eligible.Sum(i=>i.Bytes);
         var amount=bytes>0?$" · 约 {Installation.FormatSize(bytes)}":"";
-        body.Children.Add(RemovalCard("\uE72E",name+" · "+eligible.Count+" 项可选"+amount,
+        if(warning!=null && items.Count==0)
+            body.Children.Add(RemovalCard("\uE7BA","检查范围有限",name+" · "+warning));
+        else body.Children.Add(RemovalCard("\uE72E",name+" · "+eligible.Count+" 项可选"+amount,
             $"已保护 {items.Count(i=>i.Protected)} 项  ·  仅供核对 {items.Count(i=>i.Kind==ResidueKind.Review && !i.Protected)} 项"+
             (pass==null?"":Environment.NewLine+pass.Summary)));
+        if(warning!=null && items.Count>0)body.Children.Add(Text("检查范围有限 · "+warning,13,true));
         if(changes!=null)body.Children.Add(Text($"已对照安装清单 · {changes.FileCount} 个文件，{changes.KeyCount} 个注册表项"+
             (changes.Partial?"（部分记录）":""),13,false,Blue));
         var dialog=new ContentDialog{Title=pass==null?"卸载后检查":"卸载后复查",XamlRoot=Root.XamlRoot,RequestedTheme=Root.RequestedTheme,
             Content=body,CloseButtonText="返回",SecondaryButtonText="重新扫描",PrimaryButtonText="检查所选",IsPrimaryButtonEnabled=false};
-        if(items.Count==0)body.Children.Add(Text("在检查范围内未发现残留。部分软件使用自定义目录或共享组件。",14));
+        if(items.Count==0)body.Children.Add(Text(warning==null?"在检查范围内未发现残留。部分软件使用自定义目录或共享组件。":
+            "当前没有可列出的项目。自定义目录、共享组件或未登记的文件仍可能保留。",14));
         else
         {
             var rows=new StackPanel{Spacing=12};
@@ -85,7 +91,7 @@ public sealed partial class MainWindow
                 {
                     var box=new CheckBox{Content=(item.Kind switch
                     {
-                        ResidueKind.Cache=>"应用缓存",
+                        ResidueKind.Cache=>item.Retained>0?"仅清理已核对的缓存":"应用缓存",
                         ResidueKind.Binary=>"程序文件",
                         ResidueKind.Installer=>"更新器安装包",
                         _=>"当前用户注册表 · 先备份再删除"
@@ -141,7 +147,7 @@ public sealed partial class MainWindow
                 if(!Visible())return;
                 removalBaseline=original;
                 latestPass=new(original,found);
-                var chosen=await ReviewResidue(review.App.Name,found,tracked?.Changes,latestPass);
+                var chosen=await ReviewResidue(review.App.Name,found,tracked?.Changes,latestPass,review.CoverageWarning(tracked));
                 if(chosen==null || !Visible())return;
                 original=found;
                 if(chosen.Count==0)continue;
@@ -149,7 +155,8 @@ public sealed partial class MainWindow
                 var total=chosen.Sum(i=>i.Bytes);
                 summary.Children.Add(Text("请关闭相关软件。"+(total>0?$"约 {Installation.FormatSize(total)} 的文件将请求移入回收站。":"")+
                     (chosen.Any(i=>i.Kind==ResidueKind.Settings)?"注册表清理可能重置应用偏好。":"")+"清理后将自动复查。",14));
-                summary.Children.Add(new ScrollViewer{MaxHeight=190,Content=Text(string.Join("\n\n",chosen.Select(i=>i.Path)),13,false,Muted)});
+                summary.Children.Add(new ScrollViewer{MaxHeight=190,Content=Text(string.Join("\n\n",chosen.Select(i=>
+                    i.Retained>0?i.Path+"\n"+i.Evidence:i.Path)),13,false,Muted)});
                 if(chosen.Any(i=>i.Kind==ResidueKind.Settings))
                     summary.Children.Add(Text("仅备份勾选的当前用户项。备份可能包含个人设置，请妥善保管。\n"+
                         Path.Combine(App.DataPath,"RegistryBackups"),13,false,Muted));

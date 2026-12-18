@@ -111,7 +111,9 @@ public sealed partial class MainWindow
     }
 
     // Exercise WinUI's actual form validation and commit handlers inside the isolated test window.
-    async Task SubmitDialog(Task operation,params string[] fields)
+    Task SubmitDialog(Task operation,params string[] fields)=>ClickDialog(operation,"PrimaryButton",fields);
+
+    async Task ClickDialog(Task operation,string button,params string[] fields)
     {
         static IEnumerable<DependencyObject> Walk(DependencyObject root)
         {
@@ -129,7 +131,7 @@ public sealed partial class MainWindow
             for(int i=0;i<fields.Length;i++)inputs[i].Text=fields[i];
         }
         await Task.Delay(120);
-        var save=controls.OfType<Button>().Single(b=>b.Name=="PrimaryButton" && b.IsEnabled);
+        var save=controls.OfType<Button>().Single(b=>b.Name==button && b.IsEnabled);
         ((IInvokeProvider)new ButtonAutomationPeer(save).GetPattern(PatternInterface.Invoke)).Invoke();
         await operation.WaitAsync(TimeSpan.FromSeconds(4));
     }
@@ -298,6 +300,12 @@ public sealed partial class MainWindow
             var changePopup=VisualTreeHelper.GetOpenPopupsForXamlRoot(Root.XamlRoot).First(p=>p.Child!=null);
             await Capture("install-changes",changePopup.Child);
             await SubmitDialog(showChanges,"Render.dll");
+            var locate=LocateForProtection(new("user:Canvas","Canvas 4.2.0","4.2.0","Example"),"Canvas.exe",false);
+            await Task.Delay(500);
+            var locatePopup=VisualTreeHelper.GetOpenPopupsForXamlRoot(Root.XamlRoot).First(p=>p.Child!=null);
+            await Capture("locate-before-removal",locatePopup.Child);
+            await SubmitDialog(locate);
+            if(await locate!=ContentDialogResult.Primary)throw new InvalidOperationException("Directory review unavailable");
             var protection=ReviewPersonalFiles("Canvas",new(@"D:\Applications\Canvas",
                 [new(@"我的项目\工作笔记.md",12466,1,1),new(@"我的项目\界面草图.png",2637010,2,2),
                  new(@"工作区\偏好设置.json",3540,3,3)],false));
@@ -320,7 +328,8 @@ public sealed partial class MainWindow
             await SubmitDialog(cacheDialog);
             cacheActive.Clear();
             State.WatchRuntimeCache=false;
-            var cache=new Residue(@"%APPDATA%\Example\Canvas\Cache",ResidueKind.Cache,"与运行记录一致",Bytes:24*1048576);
+            var cache=new Residue(@"%APPDATA%\Example\Canvas\Cache",ResidueKind.Cache,
+                "仅回收与运行记录一致的 124 个缓存文件，保留其他 2 个文件及目录",Bytes:24*1048576,Retained:2);
             var installer=new Residue(@"%LOCALAPPDATA%\canvas-updater\installer.exe",ResidueKind.Installer,
                 "安装期间生成 · 与原安装包 SHA-256 一致",Bytes:86*1048576);
             var protectedCache=new Residue(@"%APPDATA%\Example\Canvas\Code Cache",ResidueKind.Review,
@@ -356,6 +365,15 @@ public sealed partial class MainWindow
             await Capture("residue",residuePopup.Child);
             await SubmitDialog(inspectResidue);
             if(await inspectResidue is not [var picked] || picked!=cache)throw new InvalidOperationException("Cleanup selection changed");
+            State.Theme="深色";SetTheme();
+            var limited=ReviewResidue("Canvas",[],warning:probeReview.CoverageWarning(null));
+            await Task.Delay(500);
+            var limitedPopup=VisualTreeHelper.GetOpenPopupsForXamlRoot(Root.XamlRoot).First(p=>p.Child!=null);
+            if(FindChoices(limitedPopup.Child).Any())throw new InvalidOperationException("Unexpected cleanup action on limited scan");
+            await Capture("limited-scan",limitedPopup.Child);
+            await ClickDialog(limited,"SecondaryButton");
+            if(await limited is not [])throw new InvalidOperationException("Expected another scan");
+            State.Theme="浅色";SetTheme();
             model.Apps=demoApps;
             if(Space.Tiles.Count<3)foreach(var entry in model.Apps.Where(a=>a.CanOpen).Take(4))Space.Pin(entry.Key);
             editing=true; Render();

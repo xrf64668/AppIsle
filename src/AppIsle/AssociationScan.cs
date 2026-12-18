@@ -21,8 +21,7 @@ internal static class AssociationScan
     public static AppAssociation[] Capture(Entry app)
     {
         var result=new List<AppAssociation>();
-        if(app.Install is not {PackageFamily:null,Icon:{ } exe} || !Same.Equals(exe,app.Target) ||
-            !exe.EndsWith(".exe",StringComparison.OrdinalIgnoreCase) || !File.Exists(exe))return [];
+        if(app.Target is not { } exe || !RuntimeCache.Executables(app).Contains(exe,Same) || !File.Exists(exe))return [];
         try
         {
             using var classes=Registry.CurrentUser.OpenSubKey(@"Software\Classes");
@@ -48,7 +47,7 @@ internal static class AssociationScan
     public static void AddOrphans(RemovalReview review,Dictionary<string,Residue> found)
     {
         if(review.Associations is not {Length:>0 and <=64} || review.Target is not { } exe ||
-            !Same.Equals(review.App.Icon,exe))return;
+            !RuntimeCache.Executables(new Entry("review",review.App.Name,exe){Install=review.App}).Contains(exe,Same))return;
         try
         {
             using var classes=Registry.CurrentUser.OpenSubKey(@"Software\Classes");

@@ -94,6 +94,9 @@ public static class OnlineInstall
         if(task.ExitCode is 1602 or 1223)return SmartInstall.End(next,InstallStatus.Cancelled,"已取消安装。");
         if(task.ExitCode is not (0 or null))return SmartInstall.End(next,InstallStatus.Failed,
             $"WinGet 未完成安装（0x{task.ExitCode:X8}），请检查是否已安装、需要许可或缺少依赖。");
+        if(record is {InferredLocation:true} && (!string.Equals(task.Publisher,record.Publisher,StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(task.InstallerVersion,record.Version,StringComparison.OrdinalIgnoreCase)))
+            return SmartInstall.End(next with {Publisher=task.Publisher},InstallStatus.NeedsReview,"启动位置已找到，但发布者或版本与安装包不一致，请手动核对。");
         if(next.PathMatches==false)return SmartInstall.End(next,InstallStatus.Mismatch,"系统登记位置与指定路径不同，未移动或删除文件。");
         bool verified=task.ExitCode==0 && next.PathMatches==true &&
             (HasProgram(task,next.ActualPath!) || MainProgram(task)==null && HasRegisteredExecutable(next.ActualPath!,record?.Icon));

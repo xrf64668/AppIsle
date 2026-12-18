@@ -203,7 +203,7 @@ public sealed partial class MainWindow
     {
         try
         {
-            var entries=await ShellLibrary.OnSta(()=>InstalledApps.Enrich([]));
+            var entries=await ShellLibrary.OnSta(()=>ShellLibrary.Read([]));
             var result=SmartInstall.Inspect(record,entries);
             if(UpdateRecord(record,result))Notify(result.Message??StatusName(result.Status));
         }

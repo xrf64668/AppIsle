@@ -41,7 +41,8 @@ internal static class InstalledApps
                         records.Add(new Installation(id, name, Read("DisplayVersion"), Read("Publisher"),
                             LocalPath(Read("InstallLocation")), IconPath(Read("DisplayIcon")),
                             Installation.SizeInBytes(Read("EstimatedSize")), Installation.ParseDate(Read("InstallDate")),
-                            Removable: removable, Scope: currentUser ? "当前用户" : "所有用户"));
+                            Removable: removable, Scope: currentUser ? "当前用户" : "所有用户")
+                            {Uninstaller=DesktopIdentity.UninstallFile(Read("UninstallString"))});
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or
                         System.Security.SecurityException or ArgumentException) { }

@@ -7,6 +7,9 @@ public sealed record Installation(
     string? Location = null, string? Icon = null, long? Bytes = null, DateOnly? Installed = null,
     string? PackageFamily = null, bool Removable = true, string? Scope = null)
 {
+    [System.Text.Json.Serialization.JsonIgnore] public string? Uninstaller {get;init;}
+    public bool InferredLocation {get;init;}
+
     public static DateOnly? ParseDate(string? value) =>
         DateOnly.TryParseExact(value, ["yyyyMMdd", "yyyy-MM-dd"], CultureInfo.InvariantCulture,
             DateTimeStyles.None, out var day) && day.Year >= 1980 ? day : null;
@@ -27,12 +30,7 @@ public static class Inventory
 {
     static readonly StringComparer Same = StringComparer.OrdinalIgnoreCase;
 
-    static string SimpleName(string name)
-    {
-        foreach (var suffix in new[] { " (User)", " (System)", " (x64)", " (x86)", " (64-bit)", " (32-bit)" })
-            if (name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)) return name[..^suffix.Length].Trim();
-        return name;
-    }
+    const int Corroborated=4;
 
     static bool Within(string file, string folder) =>
         file.StartsWith(folder.TrimEnd('\\', '/') + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
@@ -40,17 +38,20 @@ public static class Inventory
     static int Evidence(Entry app, Installation info)
     {
         if (app.Install != null || app.Missing) return 0;
-        var sameName = Same.Equals(SimpleName(info.Name), SimpleName(app.Name));
+        var sameName = Same.Equals(DesktopIdentity.Title(info.Name), DesktopIdentity.Title(app.Name));
         if (app.Target is { } target)
         {
+            if(info.Location!=null && !Within(target,info.Location) && !Same.Equals(target,info.Location))return 0;
             if (info.Icon != null && Same.Equals(target, info.Icon) &&
-                target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return sameName ? 5 : 4;
+                target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return sameName ? 6 : 5;
             if (info.Location != null)
             {
-                if (!Within(target, info.Location)) return 0;
-                if (sameName) return 3;
-                if (app.Product is { } known && Catalog.ForName(SimpleName(info.Name)) == known) return 2;
+                if (sameName || !app.Manual && Same.Equals(DesktopIdentity.ProductName(info),DesktopIdentity.Title(app.Name)) &&
+                    Same.Equals(Path.GetFileNameWithoutExtension(target),DesktopIdentity.ProductName(info))) return 3;
+                if (app.Product is { } known && Catalog.ForName(DesktopIdentity.Title(info.Name)) == known) return 2;
             }
+            else if(DesktopIdentity.Corroborates(app,info))return Corroborated;
+            else if(info.Uninstaller!=null || info.Icon!=null)return 0;
         }
         // A user's arbitrary EXE must never acquire another program's uninstall identity by name.
         return sameName && !app.Manual ? 1 : 0;
@@ -77,7 +78,16 @@ public static class Inventory
             if (best.Length > 1 && best[0].Score == best[1].Score &&
                 apps[best[0].App].Manual == apps[best[1].App].Manual) continue;
             var match = best[0];
-            apps[match.App] = apps[match.App] with { Install = match.Record };
+            if(match.Score==Corroborated)
+            {
+                var root=Path.GetDirectoryName(apps[match.App].Target!);
+                if(records.Any(other=>other.Id!=match.Record.Id && (Same.Equals(other.Location,root) ||
+                    Same.Equals(Path.GetDirectoryName(other.Uninstaller),root) ||
+                    Same.Equals(Path.GetDirectoryName(other.Icon),root))))continue;
+            }
+            var record=match.Score==Corroborated ? match.Record with
+                {Location=Path.GetDirectoryName(apps[match.App].Target!),InferredLocation=true} : match.Record;
+            apps[match.App] = apps[match.App] with { Install = record };
             used.Add(match.Record.Id);
         }
         foreach (var record in records.Where(r => !used.Contains(r.Id)))

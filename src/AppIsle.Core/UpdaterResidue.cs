@@ -14,12 +14,15 @@ public static class UpdaterResidue
         IReadOnlyList<Entry> entries,bool verify=true)
     {
         if(app.PackageFamily!=null || !InstallTicket.IsDirectPath(local))yield break;
-        var source=record??InstallJournal.Import(app);
-        var names=InstallChanges.Names(source).Where(n=>!n.Contains('\\'))
-            .Distinct(StringComparer.OrdinalIgnoreCase).Take(4);
-        foreach(var name in names)
+        var source=record??InstallJournal.Import(app with {Name=DesktopIdentity.ProductName(app)});
+        // Keep the source name for the exclusivity check. Slug variants only locate candidates.
+        var names=InstallChanges.Names(source).Where(n=>!n.Contains('\\')).Take(4)
+            .SelectMany(n=>new[]{n,InstallChanges.Compact(n),n.Replace(' ','-').Replace('.','-')}
+                .Where(InstallChanges.ProductSegment).Select(alias=>(Original:n,Alias:alias)))
+            .GroupBy(pair=>pair.Alias,StringComparer.OrdinalIgnoreCase);
+        foreach(var group in names)
         {
-            var folder=Path.Combine(local,name+"-updater");
+            var folder=Path.Combine(local,group.Key+"-updater");
             if(!InstallTicket.IsDirectPath(folder))continue;
             var file=new FileInfo(Path.Combine(folder,"installer.exe"));
             UpdaterPackage candidate;
@@ -30,7 +33,7 @@ public static class UpdaterResidue
                 if(verify && record is {Status:InstallStatus.Verified,PathMatches:true,ExitCode:0,PackageHash:{Length:64} hash,
                     Started:{ } start,Finished:{ } end} && file.CreationTimeUtc>=start.UtcDateTime &&
                     file.CreationTimeUtc<=end.UtcDateTime && file.Length is >0 and <=1073741824 &&
-                    InstallChanges.Exclusive(record,name,entries))
+                    group.Any(pair=>InstallChanges.Exclusive(record,pair.Original,entries)))
                 {
                     using var stream=new FileStream(file.FullName,FileMode.Open,FileAccess.Read,FileShare.Read);
                     var digest=Convert.ToHexString(SHA256.HashData(stream));

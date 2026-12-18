@@ -8,6 +8,7 @@ namespace AppIsle.Core;
 public sealed record CacheInspection(string? Stamp,long Bytes,List<string> Files,List<string> Folders,string? Warning)
 {
     public bool Safe=>Stamp!=null && Warning==null;
+    public int Retained {get;init;}
 }
 
 // Only recognized cache layouts qualify. A name, a cache size or an extension is not proof of ownership.
@@ -24,7 +25,23 @@ public static class CacheSafety
         return name=="index" || Block.IsMatch(name);
     }
 
-    public static CacheInspection Inspect(string path,int limit=12000)
+    static string Metadata(string parent,FileInfo file)=>
+        FormattableString.Invariant($"F|{parent}/{file.Name}|{file.Length}|{file.CreationTimeUtc.Ticks}|{file.LastWriteTimeUtc.Ticks}");
+
+    internal static string? GeneratedMetadata(string root,FileInfo file)
+    {
+        var parent=Path.GetRelativePath(root,file.DirectoryName!).Replace('\\','/');
+        if(parent==".")parent="";
+        return (parent=="" || KnownDirectory(parent)) && Generated(parent,file.Name) ? Metadata(parent,file) : null;
+    }
+
+    internal static string Fingerprint(List<string> lines)
+    {
+        lines.Sort(StringComparer.Ordinal);
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n',lines))));
+    }
+
+    public static CacheInspection Inspect(string path,int limit=12000,CacheFolder? sample=null)
     {
         CacheInspection Protect(string reason)=>new(null,0,[],[],reason);
         try
@@ -37,6 +54,11 @@ public static class CacheSafety
             var indexed=new HashSet<string>(StringComparer.Ordinal);
             var blocks=new HashSet<string>(StringComparer.Ordinal);
             var metadata=new List<string>();
+            var generated=new List<string>();
+            int retained=0;
+            if(sample!=null && (sample.Kind!=Path.GetFileName(path) ||
+                sample.Created!=Directory.GetCreationTimeUtc(path).Ticks))
+                return Protect("缓存目录已更换，保留当前内容");
             long bytes=0;
             var clock=Stopwatch.StartNew();
             pending.Enqueue(path);
@@ -59,21 +81,30 @@ public static class CacheSafety
                         pending.Enqueue(item.FullName);
                         continue;
                     }
-                    if(!Generated(parent,item.Name))return Protect("含文档或无法识别的文件，已保护整个目录");
+                    var file=(FileInfo)item;
+                    string line=Metadata(parent,file);
+                    metadata.Add(line);
+                    if(!Generated(parent,item.Name))
+                    {
+                        if(sample?.GeneratedStamp==null)return Protect("含文档或无法识别的文件，已保护整个目录");
+                        retained++;
+                        continue;
+                    }
+                    generated.Add(line);
                     if(item.Name=="index")indexed.Add(parent);
                     else if(item.Name=="the-real-index")blocks.Add(Path.GetDirectoryName(parent)??"");
                     else if(parent!="No_Vary_Search")blocks.Add(parent);
-                    var file=(FileInfo)item;
                     files.Add(file.FullName);
                     bytes=checked(bytes+file.Length);
-                    metadata.Add($"F|{parent}/{file.Name}|{file.Length}|{file.CreationTimeUtc.Ticks}|{file.LastWriteTimeUtc.Ticks}");
                 }
             }
-            if(files.Count==0)return Protect("空目录，无需清理");
+            if(files.Count==0)return Protect(retained>0?"仅含无法识别的文件，已保护":"空目录，无需清理");
             if(blocks.Count==0 || !blocks.SetEquals(indexed))return Protect("无法确认缓存索引与数据文件的对应关系");
-            metadata.Sort(StringComparer.Ordinal);
-            string stamp=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n',metadata))));
-            return new(stamp,bytes,files,folders,null);
+            if(sample?.GeneratedStamp is { } stamp && Fingerprint(generated)!=stamp)
+                return Protect("缓存文件与运行采样不一致，已保留");
+            // Mixed directories and every unrecognized file stay put. The approval fingerprint
+            // includes retained files, so new arrivals invalidate the confirmation as well.
+            return new(Fingerprint(metadata),bytes,files,retained>0?[]:folders,null){Retained=retained};
         }
         catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or ArgumentException or OverflowException)
         {return Protect("无法核对全部内容，已保留");}

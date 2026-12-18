@@ -327,6 +327,7 @@ SmartChecks.Run(Check).GetAwaiter().GetResult();
 TraceChecks.Run(Check).GetAwaiter().GetResult();
 CacheChecks.Run(Check);
 ProtectionChecks.Run(Check);
+IdentityChecks.Run(Check).GetAwaiter().GetResult();
 OnlineChecks.Run(Check).GetAwaiter().GetResult();
 DownloadChecks.Run(Check).GetAwaiter().GetResult();
 Console.WriteLine($"{passed} checks passed.");

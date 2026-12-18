@@ -241,10 +241,12 @@ public sealed partial class MainWindow
             string.Equals(x.RegistrationId,info.Id,StringComparison.OrdinalIgnoreCase));
         var unpin=new CheckBox{Content="确认卸载后，从所有工作空间移除对应磁贴",IsChecked=true};
         AppAssociation[] associations;
+        ProtectionScope? scope;
         removalBusy=true;
         try
         {
-            if(!await ProtectBeforeRemoval(app,tracked,stale,unpin))return;
+            scope=await ProtectBeforeRemoval(app,tracked,stale,unpin);
+            if(scope==null)return;
             associations=await Task.Run(()=>AssociationScan.Capture(app));
         }
         catch(Exception ex){Notify("未打开卸载设置。"+ex.Message,true);return;}
@@ -254,7 +256,7 @@ public sealed partial class MainWindow
         {Notify("安装登记已变化，请刷新应用库后重试。");return;}
         var stamp=CacheRegistration(info);
         State.Removal=RemovalReview.Begin(app,model.Apps,unpin.IsChecked==true) with
-            {InstallId=tracked?.Id,StaleChanges=stale,CacheStamp=stamp,Associations=associations};
+            {InstallId=tracked?.Id,StaleChanges=stale,CacheStamp=stamp,Associations=associations,Scope=scope.Value};
         if(!Save()){State.Removal=null;return;}
         RenderContent(false);
         try

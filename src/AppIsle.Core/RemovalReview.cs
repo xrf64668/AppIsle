@@ -11,6 +11,17 @@ public sealed record RemovalReview(Installation App,string[] Keys,string? Target
 {
     public Guid? InstallId {get;init;}
     public bool StaleChanges {get;init;}
+    public ProtectionScope Scope {get;init;}
+    public string? CoverageWarning(InstallRecord? record)
+    {
+        if(App.PackageFamily!=null)return "仅核对应用包的已知位置，无法检查所有应用内数据。";
+        if(Scope==ProtectionScope.Unresolved)return "卸载前未能确认安装目录，仅核对已知位置。";
+        if(Scope==ProtectionScope.Partial)return "卸载前有位置无法读取，部分资料可能未被检查。";
+        if(StaleChanges || InstallId!=null && record?.Changes?.Read()==null)return "安装清单已失效，无法完整核对原安装内容。";
+        if(Scope!=ProtectionScope.Compared || record?.Changes is not {Partial:false})
+            return "缺少完整安装清单，仅核对已知位置与可识别的文件。";
+        return null;
+    }
     public long CacheStamp {get;init;}
     public AppAssociation[] Associations {get;init;}=[];
     public CacheReport? Runtime(Preferences state)=>state.WatchRuntimeCache && CacheStamp>0 ?

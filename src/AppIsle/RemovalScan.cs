@@ -7,7 +7,7 @@ namespace AppIsle;
 
 internal enum ResidueKind { Review, Cache, Settings, Binary, Installer }
 internal sealed record Residue(string Path,ResidueKind Kind,string? Evidence=null,long Created=0,long CacheCreated=0,
-    long CacheWritten=0,long Bytes=0,string? Stamp=null,bool Protected=false);
+    long CacheWritten=0,long Bytes=0,string? Stamp=null,bool Protected=false,int Retained=0);
 
 internal static class RemovalScan
 {
@@ -104,9 +104,10 @@ internal static class RemovalScan
         }
         if(app.Location is { } location && FixedDrive(location))Folder(location);
         if(PlainName(app.PackageFamily))Folder(Path.Combine(Local,"Packages",app.PackageFamily!));
-        if(PlainName(app.Name))
+        foreach(var title in new[]{app.Name,DesktopIdentity.ProductName(app)}.Distinct(StringComparer.OrdinalIgnoreCase)
+            .Where(InstallChanges.ProductSegment))
         {
-            foreach(var name in PlainName(app.Publisher)?new[]{app.Name,Path.Combine(app.Publisher!,app.Name)}:[app.Name])
+            foreach(var name in PlainName(app.Publisher)?new[]{title,Path.Combine(app.Publisher!,title)}:[title])
             {
                 foreach(var root in new[]{Local,Roaming,Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData)})
                     if(root.Length>0)Folder(Path.Combine(root,name));
@@ -133,24 +134,29 @@ internal static class RemovalScan
         foreach(var item in found.Values.Where(r=>r.Kind==ResidueKind.Cache && (selected==null || selected.Path==r.Path)).ToArray())
         {
             if(!Direct(item.Path)){found.Remove(item.Path);continue;}
-            found[item.Path]=InspectCache(item,runtime);
+            found[item.Path]=InspectCache(item,runtime,record?.Changes is {Partial:false});
         }
         return found.Values.OrderByDescending(r=>r.Kind).ToList();
     }
 
-    internal static Residue InspectCache(Residue item,CacheReport? runtime)
-    {
-        var scan=CacheSafety.Inspect(item.Path);
-        var sampled=runtime?.Folders.FirstOrDefault(f=>f.Root.Area is TraceArea.Local or TraceArea.Roaming &&
+    static CacheFolder? Sample(Residue item,CacheReport? runtime)=>
+        runtime?.Folders.FirstOrDefault(f=>f.Root.Area is TraceArea.Local or TraceArea.Roaming &&
             Path.Combine(f.Root.Area==TraceArea.Local?Local:Roaming,f.Root.Name,f.Kind)
                 .Equals(item.Path,StringComparison.OrdinalIgnoreCase));
+
+    internal static Residue InspectCache(Residue item,CacheReport? runtime,bool tracked=false)
+    {
+        var sampled=Sample(item,runtime);
+        var scan=CacheSafety.Inspect(item.Path,sample:tracked && runtime is {Partial:false}?sampled:null);
         var warning=scan.Warning;
-        if(warning==null && sampled!=null && (runtime!.Partial || sampled.Files!=scan.Files.Count ||
-            sampled.Bytes!=scan.Bytes || sampled.Created!=Directory.GetCreationTimeUtc(item.Path).Ticks))
+        if(warning==null && sampled!=null && (runtime!.Partial || scan.Retained==0 &&
+            (sampled.Files!=scan.Files.Count || sampled.Bytes!=scan.Bytes) ||
+            sampled.Created!=Directory.GetCreationTimeUtc(item.Path).Ticks))
             warning="内容与运行记录不一致或采样不完整，已保留";
         if(warning!=null)return item with {Kind=ResidueKind.Review,Evidence=warning,Protected=true};
         return item with {CacheCreated=Directory.GetCreationTimeUtc(item.Path).Ticks,
-            CacheWritten=Directory.GetLastWriteTimeUtc(item.Path).Ticks,Bytes=scan.Bytes,Stamp=scan.Stamp};
+            CacheWritten=Directory.GetLastWriteTimeUtc(item.Path).Ticks,Bytes=scan.Bytes,Stamp=scan.Stamp,Retained=scan.Retained,
+            Evidence=scan.Retained==0?item.Evidence:$"仅回收与运行记录一致的 {scan.Files.Count} 个缓存文件，保留其他 {scan.Retained} 个文件及目录"};
     }
 
     // Runtime observations can explain an existing decision or add a review-only location.
@@ -259,7 +265,7 @@ internal static class RemovalScan
         }
         if(item.Kind==ResidueKind.Cache)
         {
-            var scan=CacheSafety.Inspect(item.Path);
+            var scan=CacheSafety.Inspect(item.Path,sample:item.Retained>0?Sample(item,runtime):null);
             if(!scan.Safe || scan.Stamp!=item.Stamp)throw new IOException("缓存内容已改变，请重新检查。");
             // A document arriving after approval must never be swept up by a recursive delete.
             RecycleFiles.Send(scan.Files);

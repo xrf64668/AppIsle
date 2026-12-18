@@ -92,7 +92,7 @@ public sealed partial class MainWindow
             },first=>
             {
                 removalBaseline=first;
-                removalPhase=$"初查 {first.Count} 项 · 等待复查";
+                removalPhase=first.Count==0?"初查结束 · 等待复查":$"初查 {first.Count} 项 · 等待复查";
                 refreshRemoval?.Invoke();
             },TimeSpan.FromSeconds(5),token);
             removalPhase=null;

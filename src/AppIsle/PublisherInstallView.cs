@@ -199,7 +199,8 @@ public sealed partial class MainWindow
                     for(int pass=0;;pass++)
                     {
                         if(pass>0)await Task.Delay(1000);
-                        var installed=await ShellLibrary.OnSta(()=>InstalledApps.Enrich([]));
+                        // A missing InstallLocation may need the shell's actual launch target.
+                        var installed=await ShellLibrary.OnSta(()=>pass==0 ? InstalledApps.Enrich([]) : ShellLibrary.Read([]));
                         result=OnlineInstall.Inspect(job,installed);
                         if(exit!=0 || pass>=2 || result.Status!=InstallStatus.NeedsReview)break;
                     }

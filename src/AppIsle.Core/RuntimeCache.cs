@@ -4,7 +4,11 @@ using System.Text.Json.Serialization;
 namespace AppIsle.Core;
 
 // No process identifiers, user file names or file contents are persisted.
-public sealed record CacheFolder(TraceRoot Root,string Kind,long Created,long Bytes,int Files);
+public sealed record CacheFolder(TraceRoot Root,string Kind,long Created,long Bytes,int Files)
+{
+    // One digest per cache, never a list of user file names or their contents.
+    public string? GeneratedStamp {get;init;}
+}
 public sealed record CacheReport(string Id,string Name,string Version,string Publisher,long Stamp,
     DateTimeOffset Updated,long? InitialBytes,CacheFolder[] Folders,bool Partial)
 {
@@ -68,7 +72,7 @@ public static class RuntimeCache
             foreach(var name in profile.Local)yield return new(TraceArea.Local,name);
             foreach(var name in profile.Roaming)yield return new(TraceArea.Roaming,name);
         }
-        var source=record??InstallJournal.Import(app);
+        var source=record??InstallJournal.Import(app with {Name=DesktopIdentity.ProductName(app)});
         foreach(var name in InstallChanges.Names(source))
         {
             yield return new(TraceArea.Local,name);
@@ -110,6 +114,7 @@ public static class RuntimeCache
                     pending.Push(path);
                     long bytes=0;
                     int count=0;
+                    var generated=new List<string>();
                     while(pending.TryPop(out var current))
                     {
                         if(!InstallTicket.IsDirectPath(current)){partial=true;continue;}
@@ -120,13 +125,20 @@ public static class RuntimeCache
                             if((item.Attributes & (FileAttributes.ReparsePoint|FileAttributes.Offline))!=0)
                             {partial=true;continue;}
                             if(item is DirectoryInfo)pending.Push(item.FullName);
-                            else {bytes=checked(bytes+((FileInfo)item).Length);count++;}
+                            else
+                            {
+                                var file=(FileInfo)item;
+                                bytes=checked(bytes+file.Length);
+                                count++;
+                                if(CacheSafety.GeneratedMetadata(path,file) is { } line)generated.Add(line);
+                            }
                         }
                         if(Stop()){partial=true;break;}
                     }
                     if(!InstallTicket.IsDirectPath(path) || Directory.GetCreationTimeUtc(path).Ticks!=created)
                     {partial=true;continue;}
-                    folders.Add(new(root,kind,created,bytes,count));
+                    folders.Add(new(root,kind,created,bytes,count)
+                        {GeneratedStamp=partial || generated.Count==0 ? null : CacheSafety.Fingerprint(generated)});
                 }
             }
             catch(OperationCanceledException){throw;}
